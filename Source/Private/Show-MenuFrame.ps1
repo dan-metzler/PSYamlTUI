@@ -140,6 +140,19 @@ function Show-MenuFrame {
         }
     }
 
+    # Pre-build keybinding dispatch tables -- hottest path in the app, called on
+    # every keystroke. Two hashtable lookups beat the per-keypress action scan.
+    # Start-Menu populates $script:YamlTUI_KeyDispatch once and recursive frame
+    # calls reuse it. Lazy-init covers tests that invoke Show-MenuFrame directly
+    # (or callers that swap KeyBindings without going through Start-Menu).
+    if ($null -eq $script:YamlTUI_KeyDispatch -or
+        -not [object]::ReferenceEquals($script:YamlTUI_KeyDispatchSource, $KeyBindings)) {
+        $script:YamlTUI_KeyDispatch       = Build-KeyDispatch -Bindings $KeyBindings
+        $script:YamlTUI_KeyDispatchSource = $KeyBindings
+    }
+    $kdByEnum = $script:YamlTUI_KeyDispatch.ByEnum
+    $kdByChar = $script:YamlTUI_KeyDispatch.ByChar
+
     while ($running) {
         # Home signal: at root we stay and re-render; elsewhere we bubble up
         if ($IsRoot -and $script:YamlTUI_Home) { $script:YamlTUI_Home = $false }
@@ -181,7 +194,10 @@ function Show-MenuFrame {
 
                 $key = Read-ConsoleKey -NonBlocking
                 if ($null -eq $key) {
-                    Start-Sleep -Milliseconds 50
+                    # 15ms cap on first-keystroke lag in index mode. Below ~10ms
+                    # the loop starts burning measurable CPU while idle for no
+                    # perceptible benefit.
+                    Start-Sleep -Milliseconds 15
                     continue
                 }
 
@@ -208,14 +224,20 @@ function Show-MenuFrame {
 
                 # Non-digit key: flush buffer and resolve named action
                 $digitBuffer = ''
-                $resolved = Resolve-KeyAction -Key $key -Bindings $KeyBindings
+                $resolved = $kdByEnum[$key.Key]
+                if ($null -eq $resolved -and $key.KeyChar -ne [char]0) {
+                    $resolved = $kdByChar[[char]::ToUpperInvariant($key.KeyChar)]
+                }
                 $action = if ($null -ne $resolved) { $resolved } else { '_Noop' }
             }
         }
         else {
             # -- Keybinding mode (default): single key resolves immediately --------
             $key = Read-ConsoleKey
-            $action = Resolve-KeyAction -Key $key -Bindings $KeyBindings
+            $action = $kdByEnum[$key.Key]
+            if ($null -eq $action -and $key.KeyChar -ne [char]0) {
+                $action = $kdByChar[[char]::ToUpperInvariant($key.KeyChar)]
+            }
         }
 
         switch ($action) {
@@ -486,6 +508,34 @@ function Resolve-KeyAction {
     return $null
 }
 
+function Build-KeyDispatch {
+    # Pre-builds two O(1) lookup tables from a bindings hashtable so the render
+    # loop can resolve a keystroke without scanning every action on every press.
+    # ByEnum: ConsoleKey enum value -> action name (used for arrow keys, Esc, Enter)
+    # ByChar: upper-case char -> action name (used for letter bindings; uppercase
+    # normalises case-insensitive matching)
+    # Resolve-KeyAction is kept intact for the public/test surface.
+    param([hashtable]$Bindings)
+
+    $byEnum = @{}
+    $byChar = @{}
+    foreach ($actionName in $Bindings.Keys) {
+        $candidates = @($Bindings[$actionName])
+        foreach ($c in $candidates) {
+            if ($c -is [System.ConsoleKey]) {
+                $byEnum[$c] = $actionName
+            }
+            elseif ($c -is [string] -or $c -is [char]) {
+                $ch = ([string]$c)
+                if ($ch.Length -eq 1) {
+                    $byChar[[char]::ToUpperInvariant($ch[0])] = $actionName
+                }
+            }
+        }
+    }
+    return @{ ByEnum = $byEnum; ByChar = $byChar }
+}
+
 function Get-FooterText {
     # Builds the footer hint line from the key bindings hashtable.
     # Takes the first binding per action and formats it as a bracketed key name.
@@ -640,13 +690,29 @@ function Get-AnsiCode {
     return "${Esc}[${code}m"
 }
 
+function ConvertTo-MenuNodeForRender {
+    # Adapter: lets test fixtures pass PSCustomObject nodes into the C# render
+    # path without rewriting every Pester fixture. Production callers pass real
+    # MenuNode instances, which short-circuit here for zero conversion overhead.
+    param($Item)
+    if ($Item -is [PSYamlTUI.MenuNode]) { return $Item }
+
+    $n          = [PSYamlTUI.MenuNode]::new()
+    $n.NodeType = [string]$Item.NodeType
+    $n.Label    = [string]$Item.Label
+    if ($null -ne $Item.Description) { $n.Description = [string]$Item.Description }
+    if ($null -ne $Item.Hotkey)      { $n.Hotkey      = [string]$Item.Hotkey }
+    return $n
+}
+
 function Get-AnsiItemLine {
-    # Builds the bordered ANSI string for one menu item. No newline appended.
+    # Thin wrapper over [PSYamlTUI.AnsiFrameBuilder]::BuildItemLine. The C# path
+    # avoids per-call cmdlet binding and per-item PS string interpolation.
     # Shared between Build-AnsiFrame (full render) and Write-AnsiNavUpdate (partial nav).
     [CmdletBinding()]
     [OutputType([string])]
     param(
-        [PSCustomObject]$Item,
+        $Item,
         [bool]$IsSelected,
         [int]$ItemIndex,
         [int]$ItemCount,
@@ -660,40 +726,17 @@ function Get-AnsiItemLine {
         [string]$RstCode
     )
 
-    $suffixVis = ''
-    if ($Item.NodeType -eq 'BRANCH') { $suffixVis += " $($Chars.Arrow)" }
-    if (-not $IndexNavigation -and $null -ne $Item.Hotkey) { $suffixVis += " [$($Item.Hotkey.ToUpperInvariant())]" }
-
-    if ($IndexNavigation) {
-        $indexPrefixLen = if ($ItemCount -ge 10) { 4 } else { 3 }
-        $indexPrefix    = if ($ItemCount -ge 10) { "$($ItemIndex + 1). ".PadLeft(4) } else { "$($ItemIndex + 1). " }
-        $maxLabelLen    = [Math]::Max(0, $ContentWidth - $indexPrefixLen - $suffixVis.Length)
-        $labelVis       = Get-TruncatedLabel -Text $Item.Label -MaxLen $maxLabelLen
-        $itemVisRaw     = "$indexPrefix$labelVis$suffixVis"
-        $styledSuffix   = if ($suffixVis -ne '') { "$AhkCode$suffixVis$RstCode" } else { '' }
-        $styledItem     = "$AhkCode$indexPrefix$RstCode$AitemCode$labelVis$RstCode$styledSuffix"
-    }
-    else {
-        $selector    = if ($IsSelected) { $Chars.Selected } else { ' ' }
-        $maxLabelLen = [Math]::Max(0, $ContentWidth - 2 - $suffixVis.Length)
-        $labelVis    = Get-TruncatedLabel -Text $Item.Label -MaxLen $maxLabelLen
-        $itemVisRaw  = "$selector $labelVis$suffixVis"
-
-        if ($IsSelected) {
-            $styledSuffix = if ($suffixVis -ne '') { "$AhkCode$suffixVis$RstCode" } else { '' }
-            $styledItem   = "$AselCode$selector$RstCode $AselCode$labelVis$RstCode$styledSuffix"
-        }
-        else {
-            $styledSuffix = if ($suffixVis -ne '') { "$AhkCode$suffixVis$RstCode" } else { '' }
-            $styledItem   = "  $AitemCode$labelVis$RstCode$styledSuffix"
-        }
-    }
-
-    $pad = [Math]::Max(0, $ContentWidth - $itemVisRaw.Length)
-    return "$AbrdrCode$($Chars.Vertical)$RstCode $styledItem$(' ' * $pad) $AbrdrCode$($Chars.Vertical)$RstCode"
+    $node = ConvertTo-MenuNodeForRender -Item $Item
+    return [PSYamlTUI.AnsiFrameBuilder]::BuildItemLine(
+        $node, $IsSelected, $ItemIndex, $ItemCount, [bool]$IndexNavigation,
+        $ContentWidth, $Chars, $AbrdrCode, $AitemCode, $AselCode, $AhkCode, $RstCode
+    )
 }
 
 function Build-AnsiFrame {
+    # Thin wrapper over [PSYamlTUI.AnsiFrameBuilder]::BuildFrame. Frame assembly
+    # runs in compiled C# now -- no per-item cmdlet binding, no per-line
+    # scriptblock dispatch, single StringBuilder allocated and grown natively.
     [CmdletBinding()]
     param(
         [string]$Title,
@@ -710,109 +753,32 @@ function Build-AnsiFrame {
         [switch]$IndexNavigation
     )
 
-    $esc    = [char]27
-    $rst    = $script:YamlTUI_AnsiCodes.Reset
-    $abrdr  = $script:YamlTUI_AnsiCodes.Border
-    $atitle = $script:YamlTUI_AnsiCodes.Title
-    $acrumb = $script:YamlTUI_AnsiCodes.Breadcrumb
-    $aitem  = $script:YamlTUI_AnsiCodes.ItemDefault
-    $asel   = $script:YamlTUI_AnsiCodes.ItemSelected
-    $ahk    = $script:YamlTUI_AnsiCodes.ItemHotkey
-    $adesc  = $script:YamlTUI_AnsiCodes.ItemDescription
-    $aslbl  = $script:YamlTUI_AnsiCodes.StatusLabel
-    $asval  = $script:YamlTUI_AnsiCodes.StatusValue
-    $aftr   = $script:YamlTUI_AnsiCodes.FooterText
-
-    $sb = [System.Text.StringBuilder]::new()
-
-    # Inline helper: build a bordered content line.
-    # All values are explicit params — no outer-scope capture.
-    $mkLine = {
-        param([string]$VisText, [string]$StyledText, [int]$Cw, [hashtable]$CharSet, [string]$CynCode, [string]$RstCode)
-        $pad = [Math]::Max(0, $Cw - $VisText.Length)
-        "$CynCode$($CharSet.Vertical)$RstCode $StyledText$(' ' * $pad) $CynCode$($CharSet.Vertical)$RstCode"
-    }
-
-    # ESC[K (erase to end of line) before every newline clears any terminal content
-    # that sits to the right of the frame when the window is wider than the frame.
-    $nl = "${esc}[K$([System.Environment]::NewLine)"
-    $cw = $InnerWidth - 2
-
-    # -- Top border -------------------------------------------------------------
-    $null = $sb.Append("$abrdr$(Get-HRule $Chars.TopLeft $Chars.TopRight $InnerWidth $Chars)$rst$nl")
-
-    # -- Title ------------------------------------------------------------------
-    $titleVis = Get-TruncatedLabel -Text $Title -MaxLen $cw
-    $null = $sb.Append((& $mkLine $titleVis "$atitle$titleVis$rst" $cw $Chars $abrdr $rst) + $nl)
-
-    # -- Breadcrumb (only when navigated at least one level deep) ---------------
-    if ($Breadcrumb -and $Breadcrumb.Count -gt 0) {
-        $crumbVis = ($Breadcrumb -join " $($Chars.Arrow) ")
-        $crumbVis = Get-TruncatedLabel -Text $crumbVis -MaxLen $cw
-        $null = $sb.Append((& $mkLine $crumbVis "$acrumb$crumbVis$rst" $cw $Chars $abrdr $rst) + $nl)
-    }
-
-    # -- Separator --------------------------------------------------------------
-    $null = $sb.Append("$abrdr$(Get-HRule $Chars.LeftT $Chars.RightT $InnerWidth $Chars)$rst$nl")
-
-    # -- Empty line -------------------------------------------------------------
-    $null = $sb.Append((& $mkLine '' '' $cw $Chars $abrdr $rst) + $nl)
-
-    # -- Items ------------------------------------------------------------------
-    for ($i = 0; $i -lt $Items.Count; $i++) {
-        $item = $Items[$i]
-        $isSelected = ($i -eq $SelectedIndex)
-
-        $null = $sb.Append((Get-AnsiItemLine -Item $item -IsSelected $isSelected `
-            -ItemIndex $i -ItemCount $Items.Count -IndexNavigation:$IndexNavigation `
-            -ContentWidth $cw -Chars $Chars `
-            -AbrdrCode $abrdr -AitemCode $aitem -AselCode $asel -AhkCode $ahk -RstCode $rst) + $nl)
-
-        # Description sub-line for selected item only (suppressed in index mode)
-        if (-not $IndexNavigation -and $isSelected -and $null -ne $item.Description) {
-            $descPfx = '   '
-            $descVis = $descPfx + (Get-TruncatedLabel -Text $item.Description -MaxLen ($cw - $descPfx.Length))
-            $null = $sb.Append((& $mkLine $descVis "$adesc$descVis$rst" $cw $Chars $abrdr $rst) + $nl)
+    # Production path: $Items is already PSYamlTUI.MenuNode[] from Read-MenuFile
+    # and the cast is identity. Test path: PSCustomObject fixtures get converted
+    # via the per-item adapter so existing Pester suites keep working.
+    if ($Items.Count -gt 0 -and -not ($Items[0] -is [PSYamlTUI.MenuNode])) {
+        $converted = [PSYamlTUI.MenuNode[]]::new($Items.Count)
+        for ($i = 0; $i -lt $Items.Count; $i++) {
+            $converted[$i] = ConvertTo-MenuNodeForRender -Item $Items[$i]
         }
+        $typedItems = $converted
+    }
+    else {
+        $typedItems = [PSYamlTUI.MenuNode[]]$Items
     }
 
-    # -- Empty line -------------------------------------------------------------
-    $null = $sb.Append((& $mkLine '' '' $cw $Chars $abrdr $rst) + $nl)
-
-    # -- Status bar (optional, only when StatusData has at least one entry) -----
-    if ($null -ne $StatusData -and $StatusData.Count -gt 0) {
-        # Find the longest label to align the value column
-        $maxLblLen = 0
-        foreach ($k in $StatusData.Keys) {
-            if ($k.Length -gt $maxLblLen) { $maxLblLen = $k.Length }
-        }
-        # Cap label column at half of content width so values always have space
-        $maxLblLen = [Math]::Min($maxLblLen, [Math]::Floor($cw / 2))
-        $valMaxLen = [Math]::Max(1, $cw - $maxLblLen - 2)
-
-        $null = $sb.Append("$abrdr$(Get-HRule $Chars.LeftT $Chars.RightT $InnerWidth $Chars)$rst$nl")
-
-        foreach ($k in $StatusData.Keys) {
-            $lblVis = (Get-TruncatedLabel -Text $k -MaxLen $maxLblLen).PadRight($maxLblLen)
-            $valVis = Get-TruncatedLabel -Text ([string]$StatusData[$k]) -MaxLen $valMaxLen
-            $rowVis = "$lblVis  $valVis"
-            $rowStyled = "$aslbl$lblVis$rst  $asval$valVis$rst"
-            $null = $sb.Append((& $mkLine $rowVis $rowStyled $cw $Chars $abrdr $rst) + $nl)
-        }
-    }
-
-    # -- Footer separator -------------------------------------------------------
-    $null = $sb.Append("$abrdr$(Get-HRule $Chars.LeftT $Chars.RightT $InnerWidth $Chars)$rst$nl")
-
-    # -- Footer content ---------------------------------------------------------
-    $footVis = $FooterText
-    $footVis = Get-TruncatedLabel -Text $footVis -MaxLen $cw
-    $null = $sb.Append((& $mkLine $footVis "$aftr$footVis$rst" $cw $Chars $abrdr $rst) + $nl)
-
-    # -- Bottom border ----------------------------------------------------------
-    $null = $sb.Append("$abrdr$(Get-HRule $Chars.BottomLeft $Chars.BottomRight $InnerWidth $Chars)$rst$nl")
-
-    return $sb.ToString()
+    return [PSYamlTUI.AnsiFrameBuilder]::BuildFrame(
+        $Title,
+        $typedItems,
+        $SelectedIndex,
+        $Breadcrumb,
+        $InnerWidth,
+        $Chars,
+        $FooterText,
+        $StatusData,
+        [bool]$IndexNavigation,
+        $script:YamlTUI_AnsiCodes
+    )
 }
 
 # -- ANSI partial navigation update -------------------------------------------
@@ -843,13 +809,16 @@ function Write-AnsiNavUpdate {
 
     $sb = [System.Text.StringBuilder]::new()
 
+    # Production items are PSYamlTUI.MenuNode already; tests may pass PSCustomObject.
+    # Resolve each through the adapter (no-op for MenuNode) before calling C#.
     foreach ($updateIdx in @($PrevIdx, $NewIdx)) {
         $ansiRow    = $headerLines + 1 + $updateIdx
         $isSelected = ($updateIdx -eq $NewIdx)
-        $line = Get-AnsiItemLine -Item $Items[$updateIdx] -IsSelected $isSelected `
-            -ItemIndex $updateIdx -ItemCount $Items.Count `
-            -ContentWidth $cw -Chars $Chars `
-            -AbrdrCode $abrdr -AitemCode $aitem -AselCode $asel -AhkCode $ahk -RstCode $rst
+        $node       = ConvertTo-MenuNodeForRender -Item $Items[$updateIdx]
+        $line = [PSYamlTUI.AnsiFrameBuilder]::BuildItemLine(
+            $node, $isSelected, $updateIdx, $Items.Count, $false,
+            $cw, $Chars, $abrdr, $aitem, $asel, $ahk, $rst
+        )
         $null = $sb.Append("${esc}[$ansiRow;1H$line${esc}[K")
     }
 

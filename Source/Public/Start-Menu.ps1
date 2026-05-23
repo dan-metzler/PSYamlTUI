@@ -109,6 +109,11 @@ function Start-Menu {
     try { Assert-KeyBindings -Bindings $KeyBindings }
     catch { throw $_ }
 
+    # Build the dispatch table once per Start-Menu session. Show-MenuFrame
+    # recursion will reuse it instead of rebuilding at every menu level.
+    $script:YamlTUI_KeyDispatch       = Build-KeyDispatch -Bindings $KeyBindings
+    $script:YamlTUI_KeyDispatchSource = $KeyBindings
+
     # -- Resolve path using PS location, not .NET working dir (they can differ) --
     $resolvedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     if (-not (Test-Path -LiteralPath $resolvedPath)) {

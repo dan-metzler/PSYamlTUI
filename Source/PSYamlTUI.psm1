@@ -13,6 +13,20 @@ else {
     Write-Warning "PSYamlTUI: YamlDotNet.dll not found at '$_libPath'. Download it and place it in the lib/ folder. See README for instructions."
 }
 
+# -- Compile bundled C# helpers (MenuNode + AnsiFrameBuilder) ------------------
+# Type-existence guard mirrors the YamlDotNet pattern -- Add-Type throws when
+# the type is already loaded into the AppDomain (e.g. Import-Module -Force
+# during testing).
+$_nativeCsPath = Join-Path (Join-Path $PSScriptRoot 'lib') 'PSYamlTUI.Native.cs'
+if (Test-Path -LiteralPath $_nativeCsPath) {
+    if ($null -eq ('PSYamlTUI.MenuNode' -as [type])) {
+        Add-Type -Path $_nativeCsPath
+    }
+}
+else {
+    Write-Warning "PSYamlTUI: PSYamlTUI.Native.cs not found at '$_nativeCsPath'. The compiled render path is unavailable."
+}
+
 # -- Development dot-sourcing ---------------------------------------------------
 # ModuleBuilder inlines these files into the compiled output.
 # When running from Source/ directly (uncompiled), they are dot-sourced here.
@@ -28,4 +42,6 @@ $script:YamlTUI_CharSet = $null
 $script:YamlTUI_Quit = $false
 $script:YamlTUI_Home = $false
 $script:YamlTUI_ImportCache = @{}
+$script:YamlTUI_KeyDispatch       = $null
+$script:YamlTUI_KeyDispatchSource = $null
 

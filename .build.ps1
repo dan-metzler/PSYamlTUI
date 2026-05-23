@@ -75,8 +75,34 @@ task CopyLibFiles BuildModule, {
 
     if (Test-Path -LiteralPath $srcLib) {
         $null = New-Item -ItemType Directory -Path $destLib -Force
-        Copy-Item -Path "$srcLib\*" -Destination $destLib -Recurse -Force
-        Write-Verbose "Copied lib/ to $destLib" -Verbose
+
+        # Per-file copy with skip-if-identical guard. Without this, rebuilding
+        # from a pwsh session that already imported the module hard-fails on
+        # YamlDotNet.dll because .NET locks loaded assemblies for the process
+        # lifetime. Identical files are a no-op so the lock never matters.
+        $copied = 0
+        $skipped = 0
+        foreach ($srcFile in (Get-ChildItem -Path $srcLib -File -Recurse)) {
+            $rel        = $srcFile.FullName.Substring($srcLib.Length).TrimStart('\','/')
+            $destFile   = Join-Path $destLib $rel
+            $destParent = Split-Path -Parent $destFile
+            if (-not (Test-Path -LiteralPath $destParent)) {
+                $null = New-Item -ItemType Directory -Path $destParent -Force
+            }
+            if (Test-Path -LiteralPath $destFile) {
+                $destInfo = Get-Item -LiteralPath $destFile
+                # Size + mtime is fast and reliable enough here. Use SHA256 if
+                # a stricter check is ever needed (e.g. NTFS time drift).
+                if ($destInfo.Length -eq $srcFile.Length -and
+                    $destInfo.LastWriteTimeUtc -eq $srcFile.LastWriteTimeUtc) {
+                    $skipped++
+                    continue
+                }
+            }
+            Copy-Item -LiteralPath $srcFile.FullName -Destination $destFile -Force
+            $copied++
+        }
+        Write-Verbose "Copied lib/ to $destLib ($copied changed, $skipped unchanged)" -Verbose
     }
     else {
         Write-Warning "CopyLibFiles: Source\lib\ not found — skipping. Run Install-Requirements.ps1 first."
@@ -97,12 +123,17 @@ if (Test-Path -LiteralPath $_yt_lib) {
         Where-Object { $_.GetName().Name -eq 'YamlDotNet' }
     if (-not $_yt_loaded) { Add-Type -Path $_yt_lib }
 }
+# -- Compile bundled C# helpers (MenuNode + AnsiFrameBuilder) ---------------
+$_ny_cs = Join-Path $PSScriptRoot (Join-Path 'lib' 'PSYamlTUI.Native.cs')
+if (Test-Path -LiteralPath $_ny_cs) {
+    if ($null -eq ('PSYamlTUI.MenuNode' -as [type])) { Add-Type -Path $_ny_cs }
+}
 # ---------------------------------------------------------------------------
 
 '@
         $existing = Get-Content -Path $compiledPsm1 -Raw
         Set-Content -Path $compiledPsm1 -Value ($loader + $existing) -Encoding UTF8
-        Write-Verbose "Injected YamlDotNet loader into compiled psm1" -Verbose
+        Write-Verbose "Injected YamlDotNet + PSYamlTUI.Native.cs loaders into compiled psm1" -Verbose
     }
 }
 

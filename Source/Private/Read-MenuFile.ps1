@@ -91,7 +91,7 @@ function Read-MenuFile {
 
     [PSCustomObject]@{
         Title = if ($menuNode.ContainsKey('title')) { [string]$menuNode['title'] } else { 'Menu' }
-        Items = @(Resolve-MenuItems -Items $menuNode['items'] -RootDir $rootDir -LineMap $lineMap -Tokens $tokens)
+        Items = (Resolve-MenuItems -Items $menuNode['items'] -RootDir $rootDir -LineMap $lineMap -Tokens $tokens)
     }
 }
 
@@ -111,14 +111,37 @@ function Build-LabelLineMap {
     )
 
     $map = @{}
-    $lines = $Content -split '\r?\n'
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match '^\s*-?\s*label:\s*["'']?(.+?)["'']?\s*$') {
-            $lbl = $Matches[1].Trim()
-            if (-not $map.ContainsKey($lbl)) {
-                $map[$lbl] = $i + 1   # 1-based
-            }
-        }
+    # Single multiline regex pass over the whole content -- avoids the per-line
+    # split-array allocation and per-line regex setup of the prior loop.
+    # Line numbers are computed by binary-searching a pre-built line-start index.
+    $rx = [regex]::new(
+        '^[ \t]*-?[ \t]*label:[ \t]*["'']?(.+?)["'']?[ \t]*$',
+        [System.Text.RegularExpressions.RegexOptions]::Multiline
+    )
+    # Named explicitly to avoid shadowing the automatic $Matches variable.
+    $labelMatches = $rx.Matches($Content)
+    if ($labelMatches.Count -eq 0) { return $map }
+
+    # Build a sorted list of byte offsets where each line starts. Line 1 starts at 0.
+    $lineStarts = [System.Collections.Generic.List[int]]::new()
+    $lineStarts.Add(0)
+    $searchIdx = 0
+    while (($searchIdx = $Content.IndexOf("`n", $searchIdx)) -ge 0) {
+        $searchIdx++
+        $lineStarts.Add($searchIdx)
+    }
+    $startsArr = $lineStarts.ToArray()
+
+    foreach ($m in $labelMatches) {
+        $lbl = $m.Groups[1].Value.Trim()
+        if ($map.ContainsKey($lbl)) { continue }
+        # BinarySearch returns the index of an exact match, or the bitwise complement
+        # of the insertion point. A label always sits inside its line, not at the
+        # exact line-start offset, so the typical result is the insertion point;
+        # the actual line index is one less than that.
+        $bsIdx = [Array]::BinarySearch($startsArr, $m.Index)
+        $lineIdx = if ($bsIdx -ge 0) { $bsIdx } else { (-$bsIdx) - 2 }
+        $map[$lbl] = $lineIdx + 1   # 1-based
     }
     return $map
 }
@@ -146,34 +169,9 @@ function ConvertFrom-YamlText {
     $deserializer = [YamlDotNet.Serialization.DeserializerBuilder]::new().Build()
     $rawObject = $deserializer.Deserialize($strReader)
 
-    return Convert-YamlNode -Node $rawObject
-}
-
-function Convert-YamlNode {
-    <#
-    .SYNOPSIS
-        Recursively converts YamlDotNet output types to native PS hashtables and arrays.
-    #>
-    [CmdletBinding()]
-    param($Node)
-
-    if ($null -eq $Node) { return $null }
-
-    # YamlDotNet returns Dictionary<object,object> for YAML mappings
-    if ($Node -is [System.Collections.Generic.Dictionary[object, object]]) {
-        $ht = @{}
-        foreach ($key in $Node.Keys) {
-            $ht[[string]$key] = Convert-YamlNode -Node $Node[$key]
-        }
-        return $ht
-    }
-
-    # YamlDotNet returns List<object> for YAML sequences
-    if ($Node -is [System.Collections.Generic.List[object]]) {
-        return @($Node | ForEach-Object { Convert-YamlNode -Node $_ })
-    }
-
-    return $Node
+    # Compiled single-pass walker. Replaces the prior recursive PS Convert-YamlNode
+    # which paid PS function-call overhead on every node in the file.
+    return [PSYamlTUI.YamlConverter]::ToNative($rawObject)
 }
 
 function Resolve-MenuItems {
@@ -196,7 +194,7 @@ function Resolve-MenuItems {
         [hashtable]$Tokens = @{}
     )
 
-    $result = [System.Collections.Generic.List[object]]::new()
+    $result = [System.Collections.Generic.List[PSYamlTUI.MenuNode]]::new($Items.Count)
 
     foreach ($item in $Items) {
         if (-not ($item -is [hashtable])) {
@@ -261,7 +259,7 @@ function Resolve-MenuItems {
                 # Resolve imported items first, then build PSCustomObject directly.
                 # Do NOT pass through Assert-MenuItem -- it would call Resolve-MenuItems
                 # a second time on the already-resolved PSCustomObjects, which fails.
-                $resolvedImportedItems = @(Resolve-MenuItems -Items $importedRaw['items'] -RootDir $RootDir -LineMap $LineMap -Tokens $Tokens)
+                $resolvedImportedItems = (Resolve-MenuItems -Items $importedRaw['items'] -RootDir $RootDir -LineMap $LineMap -Tokens $Tokens)
                 $script:YamlTUI_ImportCache[$fullImportPath] = $resolvedImportedItems
             }
             $importDesc = if ($item.ContainsKey('description')) { [string]$item['description'] } else { $null }
@@ -271,21 +269,23 @@ function Resolve-MenuItems {
                 $importBefore = @(Assert-BeforeHooks -Value $item['before'] -Label $label -LineHint '')
             }
 
-            $result.Add([PSCustomObject]@{
-                    NodeType    = 'BRANCH'
-                    Label       = $label
-                    Description = $importDesc
-                    Hotkey      = $importHotkey
-                    Children    = $resolvedImportedItems
-                    Before      = $importBefore
-                })
+            $importNode             = [PSYamlTUI.MenuNode]::new()
+            $importNode.NodeType    = 'BRANCH'
+            $importNode.Label       = $label
+            $importNode.Description = $importDesc
+            $importNode.Hotkey      = $importHotkey
+            $importNode.Children    = [PSYamlTUI.MenuNode[]]$resolvedImportedItems
+            $importNode.Before      = [object[]]$importBefore
+            $result.Add($importNode)
         }
         else {
             $result.Add((Assert-MenuItem -Item $item -RootDir $RootDir -LineMap $LineMap -Tokens $Tokens))
         }
     }
 
-    return $result.ToArray()
+    # Unary comma preserves the array on its trip through the PS output stream
+    # so the caller sees an array even when the menu has exactly one item.
+    return , $result.ToArray()
 }
 
 function Assert-MenuItem {
@@ -338,13 +338,13 @@ function Assert-MenuItem {
 
     # -- 1. EXIT ----------------------------------------------------------------
     if ($Item.ContainsKey('exit') -and $Item['exit'] -eq $true) {
-        return [PSCustomObject]@{
-            NodeType    = 'EXIT'
-            Label       = $label
-            Description = $description
-            Hotkey      = $hotkey
-            Before      = $before
-        }
+        $exitNode             = [PSYamlTUI.MenuNode]::new()
+        $exitNode.NodeType    = 'EXIT'
+        $exitNode.Label       = $label
+        $exitNode.Description = $description
+        $exitNode.Hotkey      = $hotkey
+        $exitNode.Before      = [object[]]$before
+        return $exitNode
     }
 
     # -- 2. BRANCH --------------------------------------------------------------
@@ -357,15 +357,15 @@ function Assert-MenuItem {
             throw "Item '$label'${lineHint}: 'children' array must not be empty."
         }
         # Recursively resolve children so every descendant gets a proper NodeType
-        $resolvedChildren = @(Resolve-MenuItems -Items $children -RootDir $RootDir -LineMap $LineMap -Tokens $Tokens)
-        return [PSCustomObject]@{
-            NodeType    = 'BRANCH'
-            Label       = $label
-            Description = $description
-            Hotkey      = $hotkey
-            Children    = $resolvedChildren
-            Before      = $before
-        }
+        $resolvedChildren = (Resolve-MenuItems -Items $children -RootDir $RootDir -LineMap $LineMap -Tokens $Tokens)
+        $branchNode             = [PSYamlTUI.MenuNode]::new()
+        $branchNode.NodeType    = 'BRANCH'
+        $branchNode.Label       = $label
+        $branchNode.Description = $description
+        $branchNode.Hotkey      = $hotkey
+        $branchNode.Children    = [PSYamlTUI.MenuNode[]]$resolvedChildren
+        $branchNode.Before      = [object[]]$before
+        return $branchNode
     }
 
     # -- 3 & 4. SCRIPT or FUNCTION — requires 'call' ---------------------------
@@ -410,31 +410,31 @@ function Assert-MenuItem {
 
     # -- 3. SCRIPT — ends in .ps1 or contains path separators -----------------
     if ($call -match '\.ps1$' -or $call -match '[/\\]') {
-        return [PSCustomObject]@{
-            NodeType    = 'SCRIPT'
-            Label       = $label
-            Description = $description
-            Details     = $details
-            Hotkey      = $hotkey
-            Call        = $call
-            Params      = $params
-            Confirm     = $confirm
-            Before      = $before
-        }
+        $scriptNode             = [PSYamlTUI.MenuNode]::new()
+        $scriptNode.NodeType    = 'SCRIPT'
+        $scriptNode.Label       = $label
+        $scriptNode.Description = $description
+        $scriptNode.Details     = $details
+        $scriptNode.Hotkey      = $hotkey
+        $scriptNode.Call        = $call
+        $scriptNode.Params      = $params
+        $scriptNode.Confirm     = $confirm
+        $scriptNode.Before      = [object[]]$before
+        return $scriptNode
     }
 
     # -- 4. FUNCTION — plain name, no extension, no path separators ------------
-    return [PSCustomObject]@{
-        NodeType    = 'FUNCTION'
-        Label       = $label
-        Description = $description
-        Details     = $details
-        Hotkey      = $hotkey
-        Call        = $call
-        Params      = $params
-        Confirm     = $confirm
-        Before      = $before
-    }
+    $funcNode             = [PSYamlTUI.MenuNode]::new()
+    $funcNode.NodeType    = 'FUNCTION'
+    $funcNode.Label       = $label
+    $funcNode.Description = $description
+    $funcNode.Details     = $details
+    $funcNode.Hotkey      = $hotkey
+    $funcNode.Call        = $call
+    $funcNode.Params      = $params
+    $funcNode.Confirm     = $confirm
+    $funcNode.Before      = [object[]]$before
+    return $funcNode
 }
 
 # -- Before hook helpers -------------------------------------------------------

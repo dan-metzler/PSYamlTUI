@@ -3,7 +3,7 @@ $repoRoot = Join-Path (Join-Path (Join-Path $here '..') '..') '..'
 $moduleManifest = Join-Path -Path $repoRoot -ChildPath 'Source\PSYamlTUI.psd1'
 $fixturesRoot = Join-Path (Join-Path $here '..') 'Fixtures'
 $menuPath = Join-Path -Path $fixturesRoot -ChildPath 'menus\advanced.menu.yaml'
-$varsPath = Join-Path -Path $fixturesRoot -ChildPath 'vars\advanced.var.yaml'
+$varsPath = Join-Path -Path $fixturesRoot -ChildPath 'vars\advanced.vars.yaml'
 $themePath = Join-Path -Path $fixturesRoot -ChildPath 'themes\advanced.theme.yaml'
 $hooksPath = Join-Path (Join-Path $here '..') 'Scripts\Register-ExampleHooks.ps1'
 

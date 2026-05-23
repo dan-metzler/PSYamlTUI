@@ -70,6 +70,12 @@ $params = @{
     OutputDirectory            = "$PSScriptRoot\..\.\Output\$moduleName"
     Version                    = $Version
     UnversionedOutputDirectory = $true
+    # -Target Build skips Build-Module's pre-wipe of Output/. Build-Module still
+    # overwrites the compiled psm1/psd1 from current Source on each run, and
+    # CopyLibFiles is idempotent (skip-if-identical), so a clean wipe buys
+    # nothing here -- and the wipe noisily fails when YamlDotNet.dll is locked
+    # by the invoking pwsh session.
+    Target                     = 'Build'
 }
 
 # ============================================================================
