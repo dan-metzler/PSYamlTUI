@@ -25,6 +25,9 @@ jobs:
         shell: pwsh
         run: |
           Install-Module -Name InvokeBuild   -Force -Scope CurrentUser
+          # ModuleBuilder 3.2.x declares Configuration as a RequiredModule, so
+          # importing ModuleBuilder fails without it -- install both explicitly.
+          Install-Module -Name Configuration -Force -Scope CurrentUser
           Install-Module -Name ModuleBuilder -Force -Scope CurrentUser
           Install-Module -Name platyPS       -Force -Scope CurrentUser
           Install-Module -Name Pester        -Force -Scope CurrentUser
