@@ -42,12 +42,41 @@ items:
 | `children` | list | Inline submenu items |
 | `import` | string | Path to an external `.yaml` submenu file (relative only) |
 | `call` | string | Script path or PS function name |
-| `params` | map | Key/value pairs splatted to the call. Strings, bools, numbers only |
+| `params` | map | Key/value pairs splatted to the call. Strings, bools, numbers only. See [Switch and Boolean Parameters](#switch-and-boolean-parameters) |
 | `confirm` | bool | Prompts Y/N before executing |
 | `description` | string | Brief subtitle shown under the item when selected in the menu |
 | `details` | string | Longer text shown in the action banner before the script/function runs. SCRIPT and FUNCTION nodes only |
 | `hotkey` | string | Single character shortcut (case-insensitive) |
 | `before` | string or map or list | Pre-execution hook(s) -- see hooks section |
+
+---
+
+## Switch and Boolean Parameters
+
+To pass a `[switch]` or `[bool]` parameter, set it to `true` or `false` under `params`. Leave the dash off the parameter name.
+
+```yaml
+- label: "Clear Event Log"
+  call:  "./scripts/Clear-EventLog.ps1"
+  params:
+    activate: true
+    message:  "Hello there"
+```
+
+This is the same as running:
+
+```powershell
+& ./scripts/Clear-EventLog.ps1 -Activate -Message "Hello there"
+```
+
+| YAML value | Result for a `[switch]` |
+|---|---|
+| `true` | Switch is on |
+| `false`, or parameter omitted | Switch is off |
+| blank (`activate:`) | Switch is off -- a name with no value does not turn it on |
+| `yes`, `on`, `1` | Error -- only `true` and `false` are converted |
+
+The same rules apply to `params` on `before` hooks.
 
 ---
 
@@ -228,13 +257,19 @@ Presents a Y/N prompt before executing. Hooks run before the confirm prompt.
 
 ---
 
-## Security Rules (enforced at parse time)
+## Security Rules
+
+Enforced when the menu loads:
 
 - `import:` paths must be relative -- absolute paths are rejected
 - `call:` values containing `|`, `;`, `&`, `>` are rejected
 - Hook names must not contain path separators or file extensions
 - `params` values must be strings, bools, or numbers -- no nested objects
 - `hotkey` must be a single character
+
+Enforced when an item runs:
+
+- `call:` script paths must stay inside the root menu directory, unless the menu is launched with `Start-Menu -AllowExternalScripts`. See `Docs/root-jail-security.md`
 
 ---
 

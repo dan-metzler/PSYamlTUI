@@ -72,6 +72,9 @@ function Show-MenuFrame {
     .PARAMETER IsRoot
         Switch — set only on the first call from Start-Menu. The root frame does not
         exit on Home; it clears the Home signal and re-renders instead.
+    .PARAMETER AllowExternalScripts
+        Passed to Invoke-MenuAction and every submenu frame. Allows SCRIPT nodes to
+        run files outside RootDir.
     #>
     [CmdletBinding()]
     param(
@@ -114,7 +117,10 @@ function Show-MenuFrame {
         # When set, items are prefixed with 1-based numbers and input is handled
         # via digit entry instead of arrow keys. Back/Quit/Home remain active.
         # Passed through every recursive Show-MenuFrame call so submenus inherit it.
-        [switch]$IndexNavigation
+        [switch]$IndexNavigation,
+
+        # When set, script calls may resolve outside RootDir. Submenus inherit it.
+        [switch]$AllowExternalScripts
     )
 
     # @() forces the value to always be an array -- PS pipeline-unwraps a single-item
@@ -311,6 +317,7 @@ function Show-MenuFrame {
                             -Chars $Chars -Breadcrumb $newCrumb -KeyBindings $KeyBindings `
                             -StatusData $StatusData -Theme $Theme -Timer:$Timer `
                             -IndexNavigation:$IndexNavigation `
+                            -AllowExternalScripts:$AllowExternalScripts `
                             -InheritedHooks $hooksList.ToArray()
                     }
 
@@ -373,7 +380,7 @@ function Show-MenuFrame {
 
                         try { [Console]::CursorVisible = $true } catch {}
                         try {
-                            Invoke-MenuAction -Node $sel -RootDir $RootDir
+                            Invoke-MenuAction -Node $sel -RootDir $RootDir -AllowExternalScripts:$AllowExternalScripts
                         }
                         catch {
                             Write-Host "`nError: $_" -ForegroundColor Red

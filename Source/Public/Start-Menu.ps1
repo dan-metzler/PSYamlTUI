@@ -33,12 +33,20 @@ function Start-Menu {
     .PARAMETER Timer
         When set, a stopwatch runs for each action executed and the elapsed time is
         displayed in a bordered box after the action completes.
+    .PARAMETER AllowExternalScripts
+        Allows menu items to run scripts located outside the root menu directory, using
+        absolute paths or paths such as '../other/Do-Thing.ps1'. Off by default. Only use
+        this with menu and vars files you trust. Submenu 'import' paths are not affected
+        and must still stay inside the root menu directory.
     .EXAMPLE
         Start-Menu -Path 'C:\MyApp\menu.yaml' -VarsPath 'C:\MyApp\vars.yaml'
     .EXAMPLE
         Start-Menu -VarsPath .\production.vars.yaml -Context @{ currentUser = $env:USERNAME }
     .EXAMPLE
         Start-Menu -Path .\menu.yaml -ThemePath .\theme.yaml
+    .EXAMPLE
+        Start-Menu -Path .\menu.yaml -AllowExternalScripts
+        # Menu items may call scripts in any folder
     #>
     [CmdletBinding(DefaultParameterSetName = 'ThemeHashtable')]
     param(
@@ -102,7 +110,12 @@ function Start-Menu {
         # Designed for high-latency environments (VDI, remote sessions) where
         # minimising re-renders per navigation action improves UX.
         # Back, Quit, and Home keys remain active. Up/Down/Select are no-ops.
-        [switch]$IndexNavigation
+        [switch]$IndexNavigation,
+
+        # When set, script calls may resolve outside the root menu directory.
+        # Deliberately a launcher parameter and not a YAML key, so a menu file
+        # cannot turn off its own root-jail.
+        [switch]$AllowExternalScripts
     )
 
     # -- Validate key bindings --------------------------------------------------
@@ -202,6 +215,7 @@ function Start-Menu {
             -Theme $script:YamlTUI_Theme `
             -Timer:$Timer `
             -IndexNavigation:$IndexNavigation `
+            -AllowExternalScripts:$AllowExternalScripts `
             -IsRoot
 
         # Clear screen on clean exit

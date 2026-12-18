@@ -200,6 +200,7 @@ The formatter enforces this automatically on save, so you generally do not need 
 | `-ThemePath` | string | none | YAML/JSON theme file path |
 | `-StatusData` | hashtable | none | Status bar key/value pairs |
 | `-Timer` | switch | off | Shows elapsed execution time after leaf actions |
+| `-AllowExternalScripts` | switch | off | Lets `call` run scripts outside the root menu folder. Only use with menus you trust ([details](Docs/root-jail-security.md#allowing-external-scripts)) |
 
 ---
 
@@ -252,7 +253,7 @@ menu:
 | `children` | no | Inline list of submenu items |
 | `import` | no | Relative path to an external YAML submenu file |
 | `call` | no | Script path or function name to execute |
-| `params` | no | Hashtable of parameters splatted to `call` |
+| `params` | no | Hashtable of parameters splatted to `call`. For a `[switch]`, use `true` or `false` ([example](Docs/menu-yaml-reference.md#switch-and-boolean-parameters)) |
 | `confirm` | no | If `true`, prompts Y/N before executing |
 | `description` | no | Brief subtitle shown under the item while navigating the menu |
 | `details` | no | Longer text shown in the action banner just before the script or function runs. SCRIPT and FUNCTION nodes only. Supports multi-line YAML block scalars (`\|`) |

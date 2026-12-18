@@ -115,7 +115,7 @@
         },
         "params": {
           "type": "object",
-          "description": "Key/value pairs splatted to the call. Values must be strings, bools, or numbers only.",
+          "description": "Key/value pairs splatted to the call. Values must be strings, bools, or numbers only. Use true or false for [switch] parameters.",
           "additionalProperties": {
             "oneOf": [
               { "type": "string" },

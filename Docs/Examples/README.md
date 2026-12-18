@@ -27,7 +27,7 @@ Each launcher now passes its theme file directly through `-ThemePath`.
 ## Advanced Hook Behavior Demo
 
 Note on script paths in advanced fixtures:
-- The module enforces a root-jail for script execution.
+- The module enforces a root-jail for script execution by default.
 - Advanced menu script calls use ./scripts under Fixtures/menus.
 - This keeps all advanced call targets inside the root menu directory.
 

@@ -4,7 +4,8 @@ function Invoke-MenuAction {
         Safely executes a SCRIPT or FUNCTION node from the menu tree.
     .DESCRIPTION
         For SCRIPT nodes: canonicalizes the path, root-jails it to the menu's root
-        directory, verifies the file exists, then executes with & operator.
+        directory (unless -AllowExternalScripts is set), verifies the file exists,
+        then executes with & operator.
 
         For FUNCTION nodes: validates the function exists via Get-Command whitelist,
         then executes with & operator.
@@ -14,7 +15,10 @@ function Invoke-MenuAction {
         A validated PSCustomObject node with NodeType of 'SCRIPT' or 'FUNCTION'.
     .PARAMETER RootDir
         The root directory of the menu file. All script paths are resolved relative
-        to this directory and must remain inside it.
+        to this directory and must remain inside it unless -AllowExternalScripts is set.
+    .PARAMETER AllowExternalScripts
+        Skips the root-jail check so SCRIPT nodes may use absolute paths or paths that
+        leave RootDir. The file must still exist.
     #>
     [CmdletBinding()]
     param(
@@ -22,7 +26,9 @@ function Invoke-MenuAction {
         [PSCustomObject]$Node,
 
         [Parameter(Mandatory)]
-        [string]$RootDir
+        [string]$RootDir,
+
+        [switch]$AllowExternalScripts
     )
 
     # Build splatting hashtable from node params (already validated as scalars).
@@ -44,11 +50,11 @@ function Invoke-MenuAction {
             [System.IO.Path]::Combine($RootDir, $Node.Call)
         )
 
-        # Reject any path that escapes the root directory.
+        # Reject any path that escapes the root directory, unless the launcher opted out.
         # Append separator before comparing so "C:\root" does not match "C:\root_other\evil.ps1".
         $rootPrefix = if ($RootDir.EndsWith([System.IO.Path]::DirectorySeparatorChar)) { $RootDir } else { $RootDir + [System.IO.Path]::DirectorySeparatorChar }
-        if (-not $scriptPath.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Security: script path '$($Node.Call)' resolves outside the root directory."
+        if (-not $AllowExternalScripts -and -not $scriptPath.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Security: script path '$($Node.Call)' resolves outside the root directory. If you trust this menu, use Start-Menu -AllowExternalScripts to allow it."
         }
 
         if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {

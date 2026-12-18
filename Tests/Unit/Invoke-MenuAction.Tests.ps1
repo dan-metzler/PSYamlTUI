@@ -176,6 +176,41 @@ $global:InvokeMenuAction_Param_Flag = $Flag
             }
         }
 
+        Context 'SCRIPT node -- AllowExternalScripts' {
+
+            BeforeAll {
+                $script:JailDir = Join-Path -Path $TestDrive -ChildPath 'jail'
+                $null = New-Item -Path $script:JailDir -ItemType Directory -Force
+                # test-action.ps1 sits in $TestDrive, one level above the jail.
+                $script:ExternalScript = Join-Path -Path $TestDrive -ChildPath 'test-action.ps1'
+            }
+
+            It 'blocks an existing external script when the switch is not set' {
+                $node = New-ScriptNode -Call '../test-action.ps1' -Params @{ Env = 'external' }
+                { Invoke-MenuAction -Node $node -RootDir $script:JailDir } |
+                Should -Throw -ExpectedMessage '*Security*AllowExternalScripts*'
+                $global:InvokeMenuAction_LastEnv | Should -BeNullOrEmpty
+            }
+
+            It 'runs a script above the root dir when the switch is set' {
+                $node = New-ScriptNode -Call '../test-action.ps1' -Params @{ Env = 'external' }
+                Invoke-MenuAction -Node $node -RootDir $script:JailDir -AllowExternalScripts
+                $global:InvokeMenuAction_LastEnv | Should -Be 'external'
+            }
+
+            It 'runs a script by absolute path when the switch is set' {
+                $node = New-ScriptNode -Call $script:ExternalScript -Params @{ Env = 'absolute' }
+                Invoke-MenuAction -Node $node -RootDir $script:JailDir -AllowExternalScripts
+                $global:InvokeMenuAction_LastEnv | Should -Be 'absolute'
+            }
+
+            It 'still throws when the external script does not exist' {
+                $node = New-ScriptNode -Call '../no-such-file.ps1'
+                { Invoke-MenuAction -Node $node -RootDir $script:JailDir -AllowExternalScripts } |
+                Should -Throw -ExpectedMessage '*Script not found*'
+            }
+        }
+
         Context 'FUNCTION node execution' {
 
             It 'executes a PowerShell function via the & operator' {

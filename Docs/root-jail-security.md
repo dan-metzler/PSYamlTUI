@@ -12,6 +12,8 @@ If the resolved script path is outside that boundary, execution is blocked with:
 
 `Security: script path '...' resolves outside the root directory.`
 
+This is the default. To run scripts from other folders, see [Allowing External Scripts](#allowing-external-scripts).
+
 ## Why It Exists
 
 Root-jail prevents menu YAML from escaping into arbitrary filesystem locations and executing unexpected scripts.
@@ -28,7 +30,7 @@ This helps protect users from:
 2. Combine root directory + `call` value.
 3. Canonicalize to a full path.
 4. Verify the full path still starts with the root directory.
-5. If yes, run script. If no, block.
+5. If yes, run script. If no, block (unless `-AllowExternalScripts` is set).
 
 ## Examples
 
@@ -47,13 +49,39 @@ call: "./scripts/Get-Report.ps1"
 call: "./ops/maintenance/Clear-Cache.ps1"
 ```
 
-Blocked:
+Blocked by default:
 
 ```yaml
 call: "../scripts/Get-Report.ps1"
 call: "../../Windows/System32/notepad.exe"
 call: "C:\OtherFolder\Do-Thing.ps1"
 ```
+
+## Allowing External Scripts
+
+If your scripts live in different folders, launch the menu with `-AllowExternalScripts`:
+
+```powershell
+Start-Menu -Path .\menu.yaml -AllowExternalScripts
+```
+
+Menu items can then use absolute paths or paths that leave the root menu directory:
+
+```yaml
+- label: "Nightly Backup"
+  call:  'D:\Scripts\Backup\Start-Backup.ps1'
+- label: "Shared Report"
+  call:  '../shared/Get-Report.ps1'
+```
+
+Relative paths still start from the root menu directory, and the file must exist.
+
+What to know before using it:
+
+- Anyone who can edit the menu or vars files can make the menu run any script your account can run. Only use it with files you trust.
+- It can only be set when calling `Start-Menu`. A YAML file cannot turn it on.
+- It applies to every item in the menu, including submenus.
+- `import` paths are not affected. They must still be relative and inside the root menu directory.
 
 ## Best Practices For Menu Authors
 
@@ -78,6 +106,7 @@ Cause:
 Fix:
 - Move script under the root menu directory.
 - Update path to `./scripts/...` form.
+- Or, if you trust the menu, launch it with `-AllowExternalScripts`.
 
 ### Script not found
 

@@ -1293,4 +1293,78 @@ InModuleScope PSYamlTUI {
             Should -Invoke 'Clear-ConsoleSafe' -ParameterFilter { $Full -eq $true } -Times 1 -Exactly
         }
     }
+
+    # ===========================================================================
+    # AllowExternalScripts -- must reach Invoke-MenuAction from any menu depth
+    # ===========================================================================
+
+    Describe 'AllowExternalScripts pass-through' {
+
+        BeforeAll {
+            $script:extTermProfile = [PSCustomObject]@{
+                UseUnicode  = $false
+                UseAnsi     = $false
+                ColorMethod = 'WriteHost'
+                Width       = 80
+            }
+            Mock -CommandName 'Write-MenuFrame'    -MockWith {}
+            Mock -CommandName 'Write-BorderedText' -MockWith {}
+            Mock -CommandName 'Write-Host'         -MockWith {}
+            Mock -CommandName 'Clear-ConsoleSafe'  -MockWith {}
+            Mock -CommandName 'Invoke-MenuAction'  -MockWith {}
+
+            $scriptItem = [PSCustomObject]@{
+                NodeType = 'SCRIPT'; Label = 'Ext'; Description = $null; Hotkey = $null
+                Call = '../ext.ps1'; Params = @{}; Confirm = $false; Before = @()
+            }
+            $branchItem = [PSCustomObject]@{
+                NodeType = 'BRANCH'; Label = 'Sub'; Description = $null; Hotkey = $null
+                Children = @($scriptItem); Before = @()
+            }
+            $script:extMenuData = [PSCustomObject]@{ Title = 'T'; Items = @($branchItem) }
+        }
+
+        BeforeEach {
+            $script:YamlTUI_Quit = $false
+            $script:YamlTUI_Home = $false
+            $script:_extKeyCount = 0
+            # Enter the submenu, run the script, then quit.
+            Mock -CommandName 'Read-ConsoleKey' -MockWith {
+                $script:_extKeyCount++
+                if ($script:_extKeyCount -le 2) {
+                    return [System.ConsoleKeyInfo]::new([char]0, [System.ConsoleKey]::Enter, $false, $false, $false)
+                }
+                return [System.ConsoleKeyInfo]::new([char]'Q', [System.ConsoleKey]::Q, $false, $false, $false)
+            }
+        }
+
+        It 'passes AllowExternalScripts=<Expected> to a script inside a submenu' -TestCases @(
+            @{ Expected = $true }
+            @{ Expected = $false }
+        ) {
+            param($Expected)
+            Show-MenuFrame -MenuData $script:extMenuData -RootDir $TestDrive `
+                -TermProfile $script:extTermProfile -Chars $script:chars `
+                -KeyBindings $script:bindings -Theme $script:theme -IsRoot `
+                -AllowExternalScripts:$Expected
+
+            Should -Invoke 'Invoke-MenuAction' -ParameterFilter { [bool]$AllowExternalScripts -eq $Expected } -Times 1 -Exactly
+        }
+
+        It 'Start-Menu forwards AllowExternalScripts=<Expected> to the root frame' -TestCases @(
+            @{ Expected = $true }
+            @{ Expected = $false }
+        ) {
+            param($Expected)
+            Mock -CommandName 'Show-MenuFrame' -MockWith {}
+            $menuPath = Join-Path -Path $TestDrive -ChildPath 'ext.menu.yaml'
+            Set-Content -Path $menuPath -Encoding UTF8 -Value "menu:`n  items:`n    - label: Exit`n      exit: true"
+
+            # [Console]::Clear() throws when the test host has no real console.
+            try { Start-Menu -Path $menuPath -AllowExternalScripts:$Expected }
+            catch [System.IO.IOException] { Write-Verbose 'No console available.' }
+
+            Should -Invoke 'Show-MenuFrame' -ParameterFilter { [bool]$AllowExternalScripts -eq $Expected } -Times 1 -Exactly
+        }
+    }
 }
