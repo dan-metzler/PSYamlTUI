@@ -13,7 +13,7 @@ PSYamlTUI turns a simple YAML file into a fully navigable terminal UI - recursiv
 [tests]:https://img.shields.io/badge/tests-852%20passing-brightgreen
 [psgallery]:https://img.shields.io/powershellgallery/v/PSYamlTUI.svg
 [ps-site]:https://www.powershellgallery.com/packages/PSYamlTUI
-[downloads]:https://img.shields.io/powershellgallery/dt/PSYamlTUI.svg?color=blue
+[downloads]:https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fwww.powershellgallery.com%2Fapi%2Fv2%2FFindPackagesById()%3Fid%3D'PSYamlTUI'&query=sum(%2F%2F*%5Blocal-name()%3D'VersionDownloadCount'%5D)&label=downloads&color=blue
 [license]:https://img.shields.io/github/license/dan-metzler/PSYamlTUI.svg
 [license-link]:https://github.com/dan-metzler/PSYamlTUI/blob/main/LICENSE
 [ps-version]:https://img.shields.io/badge/powershell-5.1%2B-blue.svg
