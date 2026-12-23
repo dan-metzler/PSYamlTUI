@@ -277,8 +277,11 @@ function Show-MenuFrame {
                 $sel = $items[$idx]
 
                 if ($sel.NodeType -eq 'EXIT') {
-                    $script:YamlTUI_Quit = $true
-                    $running = $false
+                    # With background jobs still running, ask first (wait, stop, leave, or stay).
+                    if (Confirm-AsyncMenuQuit -Theme $Theme -Chars $Chars -TermProfile $TermProfile) {
+                        $script:YamlTUI_Quit = $true
+                        $running = $false
+                    }
 
                 }
                 elseif ($sel.NodeType -eq 'BRANCH') {
@@ -364,7 +367,13 @@ function Show-MenuFrame {
                         $proceed = ($ck.KeyChar -ieq 'y')
                     }
 
-                    if ($proceed) {
+                    if ($proceed -and $sel.Async) {
+                        # Collect every parameter now (prompts included), then run in a thread job.
+                        $jobsKey = Get-AsyncKeyLabel -Bindings $KeyBindings -Action 'Jobs' -Default 'J'
+                        $null = Invoke-AsyncMenuSelection -Node $sel -RootDir $RootDir -AllowExternalScripts:$AllowExternalScripts `
+                            -Theme $Theme -Chars $Chars -TermProfile $TermProfile -JobsKey $jobsKey
+                    }
+                    elseif ($proceed) {
                         Clear-ConsoleSafe -TermProfile $TermProfile -Full
                         if (-not [string]::IsNullOrEmpty($sel.Details)) {
                             Write-BorderedText -Title 'Running...' -Text "$($sel.Label)" -Details $sel.Details -TextColor $Theme.Title -BorderColor $Theme.Border -Chars $Chars
@@ -415,8 +424,14 @@ function Show-MenuFrame {
                 if (-not $IsRoot) { $running = $false }
             }
             'Quit' {
-                $script:YamlTUI_Quit = $true
-                $running = $false
+                # With background jobs still running, ask first (wait, stop, leave, or stay).
+                if (Confirm-AsyncMenuQuit -Theme $Theme -Chars $Chars -TermProfile $TermProfile) {
+                    $script:YamlTUI_Quit = $true
+                    $running = $false
+                }
+            }
+            'Jobs' {
+                Show-AsyncJobScreen -Theme $Theme -Chars $Chars -TermProfile $TermProfile -KeyBindings $KeyBindings
             }
             'Home' {
                 if ($IsRoot) {
@@ -458,7 +473,7 @@ function Assert-KeyBindings {
     #   - Duplicate key assigned to more than one action (would make one action unreachable)
     param([hashtable]$Bindings)
 
-    $validActions = @('Up', 'Down', 'Select', 'Back', 'Quit', 'Home')
+    $validActions = @('Up', 'Down', 'Select', 'Back', 'Quit', 'Home', 'Jobs')
 
     # Collect every (action, normalised-key) pair for duplicate detection.
     # Normalised form: ConsoleKey enum name (uppercase) or single uppercase char.
@@ -571,11 +586,13 @@ function Get-FooterText {
     $bk = if ($Bindings.ContainsKey('Back')) { & $fmtKey $Bindings['Back'] }   else { 'Esc' }
     $hm = if ($Bindings.ContainsKey('Home')) { & $fmtKey $Bindings['Home'] }   else { 'H' }
     $qt = if ($Bindings.ContainsKey('Quit')) { & $fmtKey $Bindings['Quit'] }   else { 'Q' }
+    # Jobs is bound only when the menu has async items (see Start-Menu).
+    $jb = if ($Bindings.ContainsKey('Jobs')) { "[$(& $fmtKey $Bindings['Jobs'])] Jobs  " } else { '' }
 
     if ($IndexNavigation) {
-        return "[$bk] Back  [$hm] Home  [$qt] Quit"
+        return "[$bk] Back  [$hm] Home  $jb[$qt] Quit"
     }
-    return "[$up/$dn] Navigate  [$sel] Select  [$bk] Back  [$hm] Home  [$qt] Quit"
+    return "[$up/$dn] Navigate  [$sel] Select  [$bk] Back  [$hm] Home  $jb[$qt] Quit"
 }
 
 # -- Rendering dispatcher ------------------------------------------------------

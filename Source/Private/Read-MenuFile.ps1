@@ -405,6 +405,8 @@ function Assert-MenuItem {
     }
 
     $confirm = $Item.ContainsKey('confirm') -and $Item['confirm'] -eq $true
+    # async: run the call in a background thread job after collecting its parameters.
+    $async = $Item.ContainsKey('async') -and $Item['async'] -eq $true
     # details: is only meaningful on leaf (executable) nodes -- not available on BRANCH or EXIT
     $details = if ($Item.ContainsKey('details')) { [string]$Item['details'] } else { $null }
 
@@ -419,6 +421,7 @@ function Assert-MenuItem {
         $scriptNode.Call        = $call
         $scriptNode.Params      = $params
         $scriptNode.Confirm     = $confirm
+        $scriptNode.Async       = $async
         $scriptNode.Before      = [object[]]$before
         return $scriptNode
     }
@@ -433,6 +436,7 @@ function Assert-MenuItem {
     $funcNode.Call        = $call
     $funcNode.Params      = $params
     $funcNode.Confirm     = $confirm
+    $funcNode.Async       = $async
     $funcNode.Before      = [object[]]$before
     return $funcNode
 }

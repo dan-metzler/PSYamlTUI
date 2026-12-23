@@ -136,6 +136,18 @@ function global:Test-ExampleAuthRecovery {
     return $false
 }
 
+# Not a hook: a session-only function called by the 'Async Examples' example menu.
+# It is defined here, not in a module, to show that such a function is copied into
+# the background job.
+function global:Get-ExampleUptime {
+    [CmdletBinding()]
+    param()
+
+    $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+    Start-Sleep -Seconds 2
+    'Computer has been up since {0:g} ({1:N1} hours).' -f $boot, ([datetime]::Now - $boot).TotalHours
+}
+
 function global:Unregister-ExampleHooks {
     [CmdletBinding()]
     param()
@@ -147,6 +159,7 @@ function global:Unregister-ExampleHooks {
         'Test-ExampleBlockedAction',
         'Invoke-ExampleMockAuthRequest',
         'Test-ExampleAuthRecovery',
+        'Get-ExampleUptime',
         'Unregister-ExampleHooks'
     )
 

@@ -25,6 +25,11 @@ menu:
             CurrentUser: '{{currentUser}}'
       import: './advanced.reports.menu.yaml'
 
+    - label: 'Async Examples'
+      description: 'Items that run in the background (async: true); press J for the jobs screen'
+      hotkey: 'A'
+      import: './advanced.async.menu.yaml'
+
     - label: 'Exit'
       hotkey: 'X'
       exit: true

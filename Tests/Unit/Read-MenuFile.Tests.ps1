@@ -579,6 +579,40 @@ menu:
       $result.Items[0].Confirm | Should -BeFalse
     }
 
+    It 'Async is true when async: true is set on a <Kind> item' -ForEach @(
+      @{ Kind = 'function'; Call = 'Do-Thing' }
+      @{ Kind = 'script'; Call = './scripts/Do-Thing.ps1' }
+    ) {
+      $yaml = @"
+menu:
+  title: "T"
+  items:
+    - label: "Slow"
+      async: true
+      call: "$Call"
+"@
+      $path = New-TempMenuFile -Content $yaml
+      $result = Read-MenuFile -Path $path
+      $result.Items[0].Async | Should -BeTrue
+    }
+
+    It 'Async is false when async is not set or is false' {
+      $yaml = @'
+menu:
+  title: "T"
+  items:
+    - label: "Plain"
+      call: "Do-Thing"
+    - label: "Off"
+      async: false
+      call: "Do-Thing"
+'@
+      $path = New-TempMenuFile -Content $yaml
+      $result = Read-MenuFile -Path $path
+      $result.Items[0].Async | Should -BeFalse
+      $result.Items[1].Async | Should -BeFalse
+    }
+
     It 'Before array is populated from string shorthand' {
       $yaml = @'
 menu:

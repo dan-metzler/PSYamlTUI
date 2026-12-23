@@ -95,6 +95,10 @@
           "type": "boolean",
           "description": "When true, prompts Y/N before executing the call. Hooks run before the confirm prompt."
         },
+        "async": {
+          "type": "boolean",
+          "description": "When true, collects the call's parameters (prompting for missing mandatory ones) and then runs it in a background thread job. Press J in the menu for the jobs screen. Windows PowerShell 5.1 needs the Microsoft.PowerShell.ThreadJob module."
+        },
         "call": {
           "type": "string",
           "description": "Script path (.ps1) or PowerShell function name to execute. Supports {{token}} substitution. Must not contain | ; & >",

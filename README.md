@@ -52,6 +52,7 @@ PSYamlTUI turns a simple YAML file into a fully navigable terminal UI - recursiv
 | Remappable key bindings | Map navigation keys to match your workflow. |
 | Token substitution | Use `{{key}}` placeholders with values from `vars.yaml`, `-VarsPath`, or `-Context`. |
 | Before hooks | Gate branch access or leaf execution with reusable hook functions. |
+| Background items | Mark an item `async: true` to run it in the background, with a jobs screen to follow its output. |
 | Status bar | Show context such as connected user, environment, or any runtime metadata. |
 | Safe execution | Calls scripts/functions via `&` with path validation, root-jail enforcement, and injection checks. |
 | PowerShell 5.1 and 7+ | Works on both Windows PowerShell and PowerShell Core. |
@@ -195,7 +196,7 @@ The formatter enforces this automatically on save, so you generally do not need 
 | `-VarsPath` | string | auto `.\vars.yaml` | Vars YAML path (`vars:` map) |
 | `-Context` | hashtable | none | Runtime token values (wins over vars) |
 | `-BorderStyle` | string | `Single` | `Single`, `Double`, `Rounded`, `Heavy`, `ASCII` |
-| `-KeyBindings` | hashtable | defaults | Key map for Up/Down/Select/Back/Quit/Home |
+| `-KeyBindings` | hashtable | defaults | Key map for Up/Down/Select/Back/Quit/Home, plus Jobs (default `J`, bound only when the menu has `async` items) |
 | `-Theme` | hashtable | defaults | Theme overrides as ConsoleColor values |
 | `-ThemePath` | string | none | YAML/JSON theme file path |
 | `-StatusData` | hashtable | none | Status bar key/value pairs |
@@ -255,6 +256,7 @@ menu:
 | `call` | no | Script path or function name to execute |
 | `params` | no | Hashtable of parameters splatted to `call`. For a `[switch]`, use `true` or `false` ([example](Docs/menu-yaml-reference.md#switch-and-boolean-parameters)) |
 | `confirm` | no | If `true`, prompts Y/N before executing |
+| `async` | no | If `true`, collects the call's parameters and then runs it in the background ([details](Docs/menu-yaml-reference.md#background-async-items)) |
 | `description` | no | Brief subtitle shown under the item while navigating the menu |
 | `details` | no | Longer text shown in the action banner just before the script or function runs. SCRIPT and FUNCTION nodes only. Supports multi-line YAML block scalars (`\|`) |
 | `hotkey` | no | Single character shortcut, case-insensitive |
@@ -273,6 +275,7 @@ All keys are remappable via the `-KeyBindings` parameter -- see the Quick Start 
 | `Left Arrow` / `Escape` | Go back one level |
 | `Q` | Quit |
 | `H` | Jump to home / root menu |
+| `J` | Open the background jobs screen (only when the menu has `async` items) |
 | `Home` / `End` | Jump to first / last item |
 | `PageUp` / `PageDown` | Scroll long menus |
 

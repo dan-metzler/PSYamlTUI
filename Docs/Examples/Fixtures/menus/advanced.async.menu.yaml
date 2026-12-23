@@ -1,0 +1,63 @@
+# Background (async) items: each one collects its parameters in the menu, then
+# runs as a thread job. Press J to open the jobs screen.
+# Windows PowerShell 5.1 needs: Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser
+items:
+  - label: 'Slow count (20 seconds)'
+    description: 'Runs in the background; press J to watch it'
+    hotkey: 'S'
+    async: true
+    call: './scripts/Start-ExampleSlowCount.ps1'
+    params:
+      Seconds: 20
+
+  - label: 'Greet someone (asks for a name)'
+    description: 'Name is mandatory and not in the YAML, so it is asked for. Ctrl+C or Esc cancels'
+    hotkey: 'G'
+    async: true
+    call: './scripts/Send-ExampleGreeting.ps1'
+    params:
+      Loud: true
+
+  - label: 'Use a password (masked prompt)'
+    description: 'A mandatory SecureString parameter is prompted with masked input'
+    hotkey: 'P'
+    async: true
+    call: './scripts/Test-ExampleSecret.ps1'
+
+  - label: 'Deployment plan in the background (with hooks and confirm)'
+    description: 'Before hooks and the confirm prompt run first, then the job starts'
+    details: 'The same deployment plan script as Platform Operations, started as a background job. Its Write-Host output is kept for the jobs screen.'
+    hotkey: 'D'
+    before:
+      hook: 'Test-ExampleRole'
+      params:
+        RequiredRole: 'Operator'
+        CurrentUser: '{{currentUser}}'
+    confirm: true
+    async: true
+    call: './scripts/Get-ExampleDeploymentPlan.ps1'
+    params:
+      AppName: '{{appName}}'
+      Environment: '{{environment}}'
+      Region: '{{region}}'
+      RequestedBy: '{{currentUser}}'
+
+  - label: 'Session function in the background'
+    description: 'A function defined by the launcher, copied into the job'
+    hotkey: 'F'
+    async: true
+    call: 'Get-ExampleUptime'
+
+  - label: 'Bad value in the YAML (refuses to start)'
+    description: 'Seconds is "lots": PowerShell''s own error is shown and nothing starts'
+    hotkey: 'V'
+    async: true
+    call: './scripts/Start-ExampleSlowCount.ps1'
+    params:
+      Seconds: 'lots'
+
+  - label: 'Job that fails'
+    description: 'Shows as Failed on the jobs screen, with its error'
+    hotkey: 'E'
+    async: true
+    call: './scripts/Invoke-ExampleFailure.ps1'

@@ -33,6 +33,10 @@ function Start-Menu {
     .PARAMETER Timer
         When set, a stopwatch runs for each action executed and the elapsed time is
         displayed in a bordered box after the action completes.
+    .PARAMETER KeyBindings
+        Keys for the menu actions: Up, Down, Select, Back, Quit, Home and Jobs. Jobs
+        opens the background jobs screen; when the menu has 'async: true' items and
+        no Jobs key is given, it defaults to J.
     .PARAMETER AllowExternalScripts
         Allows menu items to run scripts located outside the root menu directory, using
         absolute paths or paths such as '../other/Do-Thing.ps1'. Off by default. Only use
@@ -65,7 +69,8 @@ function Start-Menu {
         # Key bindings hashtable. Keys are action names; values are either a
         # [System.ConsoleKey] enum for special keys, a single-char [string] for
         # letter keys, or an array of either to allow multiple triggers per action.
-        # Actions: Up, Down, Select, Back, Quit, Home
+        # Actions: Up, Down, Select, Back, Quit, Home, Jobs (Jobs defaults to 'J'
+        # when the menu has 'async: true' items)
         [Parameter()]
         [hashtable]$KeyBindings = @{
             Up     = [System.ConsoleKey]::UpArrow
@@ -195,6 +200,17 @@ function Start-Menu {
         return
     }
 
+    # -- Background jobs ('async: true' items) ---------------------------------
+    # The Jobs key (default J) opens the jobs screen. It is bound only when the menu
+    # has async items, so menus without them keep J free for item hotkeys.
+    $withJobs = Add-AsyncJobsBinding -KeyBindings $KeyBindings -Items @($menuData.Items)
+    if (-not [object]::ReferenceEquals($withJobs, $KeyBindings)) {
+        $KeyBindings = $withJobs
+        $script:YamlTUI_KeyDispatch       = Build-KeyDispatch -Bindings $KeyBindings
+        $script:YamlTUI_KeyDispatchSource = $KeyBindings
+    }
+    $script:YamlTUI_JobsLeftRunning = 0
+
     # -- Hide cursor for the duration of the menu interaction ------------------
     # Saved so it can be restored exactly as it was, even on early exit or error.
     # Wrapped in try/catch because [Console]::CursorVisible throws on some
@@ -220,6 +236,11 @@ function Start-Menu {
 
         # Clear screen on clean exit
         [Console]::Clear()
+
+        if ($script:YamlTUI_JobsLeftRunning -gt 0) {
+            Write-Host "PSYamlTUI: $($script:YamlTUI_JobsLeftRunning) background job(s) from the menu are still running in this PowerShell session." -ForegroundColor Yellow
+            Write-Host "See them with Get-Job, and their output with Receive-Job. Closing this session stops them." -ForegroundColor Yellow
+        }
     }
     finally {
         # Always restore cursor -- user typed input will re-enable it anyway,

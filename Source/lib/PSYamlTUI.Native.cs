@@ -67,6 +67,8 @@ namespace PSYamlTUI
         public string Call { get; set; }
         public IDictionary Params { get; set; }
         public bool Confirm { get; set; }
+        // Runs the call in a background thread job (YAML 'async: true').
+        public bool Async { get; set; }
         public object[] Before { get; set; }
         public MenuNode[] Children { get; set; }
     }

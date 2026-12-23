@@ -44,6 +44,7 @@ items:
 | `call` | string | Script path or PS function name |
 | `params` | map | Key/value pairs splatted to the call. Strings, bools, numbers only. See [Switch and Boolean Parameters](#switch-and-boolean-parameters) |
 | `confirm` | bool | Prompts Y/N before executing |
+| `async` | bool | Runs the call in the background after collecting its parameters. See [Background (async) Items](#background-async-items) |
 | `description` | string | Brief subtitle shown under the item when selected in the menu |
 | `details` | string | Longer text shown in the action banner before the script/function runs. SCRIPT and FUNCTION nodes only |
 | `hotkey` | string | Single character shortcut (case-insensitive) |
@@ -254,6 +255,69 @@ before:
 ```
 
 Presents a Y/N prompt before executing. Hooks run before the confirm prompt.
+
+---
+
+## Background (async) Items
+
+```yaml
+- label:  "Rebuild Search Index"
+  async:  true
+  call:   "./scripts/Rebuild-Index.ps1"
+  params:
+    Full: true
+```
+
+With `async: true` the call runs in the background and the menu is ready again straight away. When the item is selected:
+
+1. Before hooks run, then the confirm prompt if `confirm: true` is set.
+2. Every parameter the call needs is collected first, in the menu. Values from `params` are checked the same way PowerShell checks them when it runs the call, with the same error messages, so a wrong value is reported now instead of failing in the background. Anything mandatory that `params` does not supply is asked for; passwords are masked. **Ctrl+C or Esc at a prompt cancels**: nothing starts, and you are back in the menu.
+3. The call starts as a background thread job.
+
+### Jobs screen
+
+Press **J** in the menu to open the jobs screen. It lists the jobs started from the menu, newest first, with their state and run time, and refreshes while any are running.
+
+At most 5 background jobs run at the same time (the thread job default). Jobs started beyond that show as **Queued** and start on their own as earlier ones finish, so starting many jobs cannot overload the machine.
+
+| Key | Action |
+|---|---|
+| `Up` / `Down` | Select a job |
+| `Enter` | Show the job's output, messages, and errors (so far, if it is still running) |
+| `S` | Stop the selected job |
+| `C` | Clear finished jobs from the list |
+| `Esc` / `J` | Back to the menu |
+
+The J key is only bound when the menu has async items, so menus without them keep J free for item hotkeys. To use another key, add `Jobs` to `-KeyBindings`, for example `Jobs = 'K'`.
+
+### Quitting with jobs still running
+
+Quitting (the Quit key or an `exit` item) while jobs are running asks what to do:
+
+- **Wait** for them to finish, then quit.
+- **Stop** them and quit.
+- **Leave** them running and quit. They keep running in the same PowerShell session; use `Get-Job` and `Receive-Job` to see them. Closing that session stops them.
+- **Esc** goes back to the menu.
+
+### Requirements and limits
+
+- **PowerShell 7** has thread jobs built in. **Windows PowerShell 5.1** needs the ThreadJob module: `Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser`. Without it, selecting an async item says so and nothing runs.
+- **The job cannot ask for anything.** Once it starts it has no console, so `Read-Host` or a prompt inside the script fails. Collect what it needs through its parameters instead.
+- **Functions** from modules work as usual: the job imports the module. A function defined only in your session (for example in a hooks file) is copied into the job, but other functions it calls are not. Put such functions in a module or call a script file instead.
+- **Parameter types that cannot be typed at a prompt**, such as a mandatory `[switch]`, `[scriptblock]`, or hashtable, must be set under `params`.
+- **Dynamic parameters** (parameters a command adds depending on other values, such as `-File` for a disk path in `Get-ChildItem`) come from the values under `params`, exactly as in PowerShell. A value typed at a prompt does not add more.
+- `-Timer` does not apply to async items; the jobs screen shows how long each job ran.
+- Script paths follow the same root-jail rules as other items.
+
+### What background jobs share
+
+Each job runs separately from the menu, with its own variables, functions, and modules, so a job cannot change the menu or another job's variables. Some things are shared by the whole PowerShell session, though:
+
+- **Sign-ins and connections made by before hooks are not shared.** Hooks run in the menu's session. If a hook connects to a service (for example `Connect-ExchangeOnline` or `Connect-AzAccount`) or stores a token in a variable, the job does not have that connection or variable. Connect inside the script or function itself, or pass what it needs (such as a token) as a parameter.
+- **Environment variables are shared.** A job that sets `$env:NAME` changes it for the menu and every other job too. Avoid changing environment variables in jobs, or use plain variables instead.
+- **Files are shared.** Two jobs (or a job and a foreground item) writing the same file at the same time can clash. Give each job its own output file.
+- **The console is shared.** Normal output and `Write-Host` are captured for the jobs screen, but a script that writes straight to the console (for example `[Console]::Write`) or clears it would draw over the menu.
+- **Finished jobs keep their output** in memory until they are cleared with **C** on the jobs screen or the PowerShell session closes.
 
 ---
 

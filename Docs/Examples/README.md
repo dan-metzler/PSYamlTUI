@@ -24,6 +24,30 @@ Theme files:
 
 Each launcher now passes its theme file directly through `-ThemePath`.
 
+## Background (async) Items Demo
+
+The advanced example has an **Async Examples** menu (hotkey A) whose items are marked
+`async: true`. Each one collects its parameters in the menu, then runs as a background
+thread job while the menu stays usable. Press **J** to open the jobs screen.
+
+Try:
+- Slow count: starts at once; open the jobs screen (J) to watch it run and see its output (Enter).
+- Greet someone: Name is not in the YAML, so it is asked for. Press Ctrl+C or Esc at the prompt to cancel: nothing starts.
+- Use a password: a masked prompt for a SecureString parameter.
+- Deployment plan in the background: the before hook and the confirm prompt run first.
+- Session function: a function defined by Register-ExampleHooks.ps1 runs inside the job.
+- Bad value in the YAML: refuses to start and shows PowerShell's own error.
+- Job that fails: shows as Failed on the jobs screen, with its error.
+- Start Slow count six times in a row: 5 run at once, the sixth shows as Queued and starts when one finishes.
+- Quit (X) while a job is still running: choose to wait, stop it, leave it running, or go back.
+
+Windows PowerShell 5.1 needs the ThreadJob module first:
+`Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser`
+
+Related files:
+- Docs/Examples/Fixtures/menus/advanced.async.menu.yaml
+- Docs/menu-yaml-reference.md (Background (async) Items)
+
 ## Advanced Hook Behavior Demo
 
 Note on script paths in advanced fixtures:

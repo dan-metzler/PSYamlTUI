@@ -22,6 +22,11 @@ if (Test-Path -LiteralPath $_nativeCsPath) {
     if ($null -eq ('PSYamlTUI.MenuNode' -as [type])) {
         Add-Type -Path $_nativeCsPath
     }
+    elseif ($null -eq ('PSYamlTUI.MenuNode' -as [type]).GetProperty('Async')) {
+        # A compiled type cannot be replaced in a running session. An older version
+        # of this module loaded it earlier, so start a new PowerShell session.
+        Write-Warning "PSYamlTUI: an older version of this module was loaded earlier in this session. Start a new PowerShell session to use this version."
+    }
 }
 else {
     Write-Warning "PSYamlTUI: PSYamlTUI.Native.cs not found at '$_nativeCsPath'. The compiled render path is unavailable."

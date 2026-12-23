@@ -127,6 +127,9 @@ if (Test-Path -LiteralPath $_yt_lib) {
 $_ny_cs = Join-Path $PSScriptRoot (Join-Path 'lib' 'PSYamlTUI.Native.cs')
 if (Test-Path -LiteralPath $_ny_cs) {
     if ($null -eq ('PSYamlTUI.MenuNode' -as [type])) { Add-Type -Path $_ny_cs }
+    elseif ($null -eq ('PSYamlTUI.MenuNode' -as [type]).GetProperty('Async')) {
+        Write-Warning "PSYamlTUI: an older version of this module was loaded earlier in this session. Start a new PowerShell session to use this version."
+    }
 }
 # ---------------------------------------------------------------------------
 
