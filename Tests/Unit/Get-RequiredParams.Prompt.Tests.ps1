@@ -66,7 +66,22 @@ try { $o = Fn @pre; "RESULT OK set=$($o.Set) " + (Format-Bound $o.Bound) } catch
         $psi.CreateNoWindow = $true
         # Do not hand one edition's module path to the other.
         $null = $psi.EnvironmentVariables.Remove('PSModulePath')
-        $proc = [System.Diagnostics.Process]::Start($psi)
+        # The answers must go in without a byte-order mark. The child's stdin is
+        # written in the console's input encoding, and when that is UTF-8 (as on
+        # GitHub's runners) .NET writes a BOM the moment the stream is opened; the
+        # child then reads it as part of the first answer ('<BOM>!?' is not the help
+        # request '!?'). PowerShell 7 can say which encoding to use; on 5.1 the
+        # console's input encoding is switched to UTF-8 without a BOM while starting.
+        $noBom = [System.Text.UTF8Encoding]::new($false)
+        $savedInput = $null
+        if ($null -ne $psi.PSObject.Properties['StandardInputEncoding']) {
+            $psi.StandardInputEncoding = $noBom
+        }
+        else {
+            try { $savedInput = [Console]::InputEncoding; [Console]::InputEncoding = $noBom } catch { $savedInput = $null }
+        }
+        try { $proc = [System.Diagnostics.Process]::Start($psi) }
+        finally { if ($null -ne $savedInput) { try { [Console]::InputEncoding = $savedInput } catch { } } }
         foreach ($a in $Answers) { $proc.StandardInput.WriteLine($a) }
         $proc.StandardInput.Close()
         $stdout = $proc.StandardOutput.ReadToEnd()
