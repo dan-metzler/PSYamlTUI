@@ -14,7 +14,8 @@ Import-Module -Name $script:_modulePath -Force
 # Re-import at execution time -- the top-level Import-Module only runs during discovery.
 # Preceding test files may have removed the module via AfterAll by the time this file executes.
 BeforeAll {
-    Import-Module -Name $script:_modulePath -Force
+    $modulePath = Join-Path -Path (Join-Path -Path (Split-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -Parent) -ChildPath 'Source') -ChildPath 'PSYamlTUI.psd1'
+    Import-Module -Name $modulePath -Force
 }
 
 AfterAll {
