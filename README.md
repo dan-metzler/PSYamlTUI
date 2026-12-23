@@ -248,7 +248,7 @@ Run it after the same `Import-Module` and dot-sourcing as your launcher, so func
 - [Docs/hook-function-best-practices.md](Docs/hook-function-best-practices.md) → how to write reliable hook functions
 - [Docs/root-jail-security.md](Docs/root-jail-security.md) → how script path security and root-jail enforcement work
 - [Docs/Examples/README.md](Docs/Examples/README.md) → runnable simple, intermediate, and advanced examples
-- [Docs/ai-guide.md](Docs/ai-guide.md) → everything an AI assistant needs to write menus and launchers, in one file (index: [llms.txt](llms.txt))
+- [Docs/ai-guide.md](Docs/ai-guide.md) → everything an AI assistant needs to write menus and launchers, in one file (index: [llms.txt](llms.txt)). The same guide is installed with the module: `Get-Help about_PSYamlTUI`
 - [CHANGELOG.md](CHANGELOG.md) → what changed in each version
 
 ---

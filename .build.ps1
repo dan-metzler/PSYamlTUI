@@ -108,6 +108,17 @@ task CopyLibFiles BuildModule, {
         Write-Warning "CopyLibFiles: Source\lib\ not found — skipping. Run Install-Requirements.ps1 first."
     }
 
+    # The about_PSYamlTUI help topic (generated from Docs/ai-guide.md by
+    # Build/ConvertTo-AboutHelp.ps1) ships in en-US/ next to the manifest, so
+    # Get-Help about_PSYamlTUI works offline for the installed version.
+    $srcHelp = Join-Path (Join-Path $PSScriptRoot 'Source') 'en-US'
+    if (Test-Path -LiteralPath $srcHelp) {
+        $destHelp = Join-Path $outDir 'en-US'
+        $null = New-Item -ItemType Directory -Path $destHelp -Force
+        Copy-Item -Path (Join-Path $srcHelp '*') -Destination $destHelp -Force
+        Write-Verbose "Copied en-US/ help to $destHelp" -Verbose
+    }
+
     # ModuleBuilder replaces the entire psm1 with inlined functions, discarding
     # the DLL loader from Source/PSYamlTUI.psm1. Prepend an AppDomain-guard
     # loader so the assembly is loaded on first import and silently skipped on

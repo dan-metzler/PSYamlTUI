@@ -1,0 +1,222 @@
+TOPIC
+    about_PSYamlTUI
+
+SHORT DESCRIPTION
+    How to write PSYamlTUI menus and launchers: files, item keys, rules, tokens, hooks, background items, Start-Menu and Test-MenuFile.
+
+LONG DESCRIPTION
+
+    Everything needed to write PSYamlTUI menus and launchers in one file. People can read it too. The same text ships inside the module: Get-Help about_PSYamlTUI shows it offline, for the installed version. For the full detail see menu-yaml-reference.md (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/menu-yaml-reference.md); for working on the module's own code see AGENTS.md (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/AGENTS.md).
+
+WHAT IT IS
+
+    PSYamlTUI is a PowerShell module (Windows PowerShell 5.1 and PowerShell 7+) that turns a YAML file into an interactive terminal menu. Each menu item opens a submenu, runs a .ps1 script, or calls a PowerShell function or cmdlet. Install with Install-Module PSYamlTUI -Scope CurrentUser; nothing else is needed.
+
+    It exports two commands:
+
+    | Command | Purpose |
+    |---|---|
+    | Start-Menu | Opens the menu (interactive; it reads keys until the user quits) |
+    | Test-MenuFile | Checks a menu and its imports without opening it, and lists problems. Use this to verify a menu you wrote: Start-Menu needs a person at the keyboard. |
+
+THE USUAL LAYOUT
+
+        my-tool/
+          Start-MyTool.ps1        # launcher: imports modules, defines hook functions, calls Start-Menu
+          menu.yaml               # root menu (needs the top-level 'menu:' key)
+          vars.yaml               # optional {{token}} values, read automatically when next to menu.yaml
+          menus/reports.yaml      # optional submenu file (top-level 'items:' only)
+          scripts/Get-Report.ps1  # scripts the items run
+
+    All call: script paths and import: paths are relative to the folder of the root menu file, also inside imported files, and must stay inside that folder (the root-jail) unless the launcher passes -AllowExternalScripts.
+
+MINIMAL EXAMPLE
+
+    menu.yaml:
+
+        menu:
+          title: "Ops Tools"
+          items:
+            - label: "Service status"
+              description: "Shows the services on this machine"
+              hotkey: "S"
+              call: "Get-Service"
+
+            - label: "Reports"
+              children:
+                - label: "Disk report"
+                  call: './scripts/Get-DiskReport.ps1'
+                  params:
+                    MinFreeGB: 10
+                    Detailed: true          # a [switch] parameter: true turns it on
+
+            - label: "Admin"
+              import: './menus/admin.yaml'
+              before: "Test-IsAdmin"        # hook: must return $true to open the submenu
+
+            - label: "Quit"
+              exit: true
+
+    menus/admin.yaml:
+
+        items:
+          - label: "Restart spooler"
+            confirm: true
+            call: './scripts/Restart-Spooler.ps1'
+
+    Start-MyTool.ps1:
+
+        Import-Module PSYamlTUI
+
+        function Test-IsAdmin {
+            $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+            ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        }
+
+        $menu = Join-Path $PSScriptRoot 'menu.yaml'
+        Start-Menu -Path $menu -Context @{ currentUser = $env:USERNAME } -BorderStyle Rounded
+
+    Check it (same session, after the same imports and function definitions as the launcher):
+
+        $result = Test-MenuFile -Path .\menu.yaml
+        $result.IsValid      # $true when there are no errors
+        $result.Errors       # problems that break the menu or an item
+        $result.Warnings     # likely mistakes: unknown keys, functions not loaded, hidden hotkeys
+
+FILE STRUCTURE
+
+    | File | Top level | Notes |
+    |---|---|---|
+    | Root menu | menu: with title: (optional) and items: (required) | Passed to Start-Menu -Path |
+    | Imported submenu | items: only | Referenced by import: |
+    | Vars | vars: map of key/value | vars.yaml next to the root menu is read automatically, or -VarsPath |
+
+ITEM KEYS
+
+    Keys are lower case. Unknown keys are ignored without an error (Test-MenuFile warns about them).
+
+    | Key | Type | Meaning |
+    |---|---|---|
+    | label | string | Required. Text shown in the menu |
+    | description | string | One line shown under the selected item |
+    | details | string | Longer text shown when a script or function item runs |
+    | hotkey | string | One character that selects the item (case-insensitive) |
+    | call | string | A script (.ps1, or anything with / or \) or a function/cmdlet name |
+    | params | map | Parameters for call, by name without the dash. Strings, numbers and booleans only; no nested maps or lists |
+    | confirm | bool | Ask "Are you sure? [Y/N]" before running |
+    | async | bool | Run the call in the background (see below) |
+    | exit | bool | Quits the whole menu |
+    | children | list | Inline submenu items |
+    | import | string | Relative path to a submenu file |
+    | before | string, map or list | Hook function(s) run first (see below) |
+
+    What an item is, in this order: exit: true quits; children or import opens a submenu; a call ending in .ps1 or containing a path separator runs a script; any other call calls a function or cmdlet.
+
+RULES THAT MAKE A MENU FAIL TO LOAD
+
+    - call must not contain |, ;, & or >. Put pipelines in a script file and call the script.
+    - hotkey must be exactly one character.
+    - An item cannot have both import and children, or both import and call.
+    - import paths must be relative and stay inside the root menu folder.
+    - params values must be single values (string, number, true/false).
+
+PARAMETERS (PARAMS)
+
+    - params are passed to the call by name: params: { Server: web01 } is -Server web01.
+    - [switch] and [bool] parameters: true or false only (not yes, on, 1).
+    - A mandatory parameter missing from params is asked for on the console when the item runs.
+    - Names follow PowerShell's own rules: a unique prefix or an alias works; an unknown name is an error (Test-MenuFile reports it).
+
+TOKENS ({{KEY}})
+
+    {{key}} is replaced before the YAML is read, in any value (label, call, import, params values, hook params...). Values come from vars.yaml and from Start-Menu -Context @{...}; -Context wins. Unknown tokens stay as written, without an error.
+
+    Put token values that may hold backslashes (paths) in single quotes: call: '{{scriptsPath}}/Deploy.ps1'. In double quotes YAML treats backslashes as escapes. See vars-vs-context.md (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/vars-vs-context.md).
+
+HOOKS (BEFORE)
+
+        before: "Test-Connected"                     # one hook, no params
+        before:                                      # one hook with params
+          hook: "Test-Role"
+          params: { Role: "admin" }
+        before:                                      # several, run in order
+          - hook: "Test-Connected"
+          - hook: "Test-Role"
+            params: { Role: "admin" }
+
+    - A hook is a PowerShell function (not a script path) defined before Start-Menu runs, usually in the launcher.
+    - It must return $true to go on; $false stops quietly; throwing stops and shows the message.
+    - On a submenu item, the hook runs before the submenu opens and also before every item inside it.
+    - See hook-function-best-practices.md (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/hook-function-best-practices.md).
+
+BACKGROUND ITEMS (ASYNC: TRUE)
+
+        - label: "Rebuild index"
+          async: true
+          call: './scripts/Rebuild-Index.ps1'
+          params: { Full: true }
+
+    - Hooks and confirm run first, then the item's parameters are collected (missing mandatory ones are asked for), then it runs as a thread job and the menu is usable again at once. J opens the jobs screen.
+    - If the job asks something while it runs (Read-Host, Get-Credential, pause, an "Are you sure?" confirmation), it pauses and the menu asks the user, then the job carries on.
+    - Not allowed: an async script or function whose own code reads the console directly ([Console]::ReadKey(), [Console]::ReadLine(), $Host.UI.RawUI.ReadKey()). It is refused before starting. Use Read-Host.
+    - The job is a separate runspace: launcher variables and session-only helper functions are not there. Module functions work (the module is imported in the job). Environment variables and files are shared with the menu.
+    - Sign-ins kept inside a module (for example psPAS New-PASSession) are not in the job unless the launcher hands them over:
+
+        Start-Menu -Path .\menu.yaml -JobSession @{
+            Export = { Get-PASSession }                                # runs in the menu when a job starts
+            Import = { param($State) Use-PASSession -Session $State }  # runs in the job before the item
+        }
+
+    At most 5 jobs run at once; more are queued.
+
+START-MENU PARAMETERS
+
+    | Parameter | Type | Notes |
+    |---|---|---|
+    | -Path | string | Root menu file. Default .\menu.yaml |
+    | -VarsPath | string | Vars file. Default: vars.yaml next to the menu, if present |
+    | -Context | hashtable | Runtime token values; win over vars |
+    | -KeyBindings | hashtable | Actions Up, Down, Select, Back, Quit, Home, Jobs. Values: a [System.ConsoleKey], a one-letter string, or an array of them. Defaults: arrows, Enter, Esc or B, Q, H, and J for Jobs when the menu has async items |
+    | -BorderStyle | string | Single, Double, Rounded, Heavy, ASCII |
+    | -Theme | hashtable | Colors by key (Border, Title, Breadcrumb, ItemDefault, ItemSelected, ItemHotkey, ItemDescription, StatusLabel, StatusValue, FooterText): ConsoleColor names or '' |
+    | -ThemePath | string | YAML or JSON theme file (not with -Theme) |
+    | -StatusData | hashtable | Label/value pairs shown in a status bar |
+    | -Timer | switch | Shows how long each item ran |
+    | -IndexNavigation | switch | Number the items; select by typing the number |
+    | -AllowExternalScripts | switch | Allow script paths outside the menu folder. Only for trusted menus |
+    | -JobSession | hashtable | @{ Export = {...}; Import = { param($State) ... } } for async items |
+
+TEST-MENUFILE
+
+        Test-MenuFile [[-Path] <string>] [-VarsPath <string>] [-Context <hashtable>] [-KeyBindings <hashtable>] [-AllowExternalScripts] [-Quiet]
+
+    Returns Path, IsValid, ItemCount, Errors, Warnings and Issues (objects with Severity, Item, Message). -Quiet returns $true or $false. Pass the same -VarsPath, -Context and -KeyBindings as the launcher.
+
+    | Errors | Warnings |
+    |---|---|
+    | File does not load (YAML, structure, rules above) | Unknown key (typo) |
+    | Script missing or outside the menu folder | Function or hook not loaded in this session |
+    | params key that is not a parameter | Two items at one level with the same hotkey |
+    | Async item that reads the console directly | Hotkey that is also a bound key (Q, H, B, J ...) |
+    | Invalid -KeyBindings | |
+
+COMMON MISTAKES
+
+    | Mistake | Fix |
+    |---|---|
+    | call: "Get-Process \| Sort-Object CPU" | Put the pipeline in a script; call the script |
+    | call: '{{root}}\scripts\x.ps1' in double quotes | Use single quotes for paths with tokens |
+    | hotkey: "Q" (or H, B, J) | Bound keys win; choose another letter |
+    | params: { Force: yes } | Use true / false |
+    | Async: true or asynch: true | Keys are lower case and spelled exactly; run Test-MenuFile |
+    | Hook defined after Start-Menu, or in a script the launcher does not dot-source | Define hook functions before calling Start-Menu |
+    | exit: true used as "Back" in a submenu | exit quits everything; Back is a key (Esc or B) |
+    | A script path relative to an imported file's folder | Paths are relative to the root menu's folder |
+    | [Console]::ReadKey() in an async script | Use Read-Host, or remove async |
+
+MORE
+
+    - menu-yaml-reference.md (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/menu-yaml-reference.md): every key and feature in detail
+    - root-jail-security.md (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/root-jail-security.md): script path rules
+    - Examples (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/Examples/README.md): runnable simple, intermediate and advanced menus
+    - menu.schema.json (https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/menu.schema.json): JSON schema for editor checks of menu, import and vars files

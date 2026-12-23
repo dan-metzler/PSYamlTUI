@@ -52,6 +52,7 @@ Include:
 - The C# files in `Source/lib/` (`PSYamlTUI.Native.cs`, `PSYamlTUI.JobHost.cs`) are compiled with `Add-Type`, and a compiled class cannot be replaced in a running session. They must compile with the C# 5 compiler of Windows PowerShell 5.1. When you change `PSYamlTUI.JobHost.cs`, raise its `Revision` constant and the expected value in `Initialize-AsyncJobHost` together.
 - Do not edit the bundled `Source/lib/Microsoft.PowerShell.ThreadJob/` files: they are signed and must stay byte-for-byte as Microsoft ships them. To update the bundled version, follow the issue the weekly ThreadJob check opens.
 - New public parameters and commands need comment-based help and a row in the README tables; a test checks this.
+- After changing `Docs/ai-guide.md`, regenerate the installed help topic: `. .\Build\ConvertTo-AboutHelp.ps1; Update-AboutHelp`. A test fails when they differ.
 - Add a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) for anything users will notice.
 
 AI coding agents: [AGENTS.md](AGENTS.md) has the same rules plus the details an agent needs (layout, commands, test patterns).

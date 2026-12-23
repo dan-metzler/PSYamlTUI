@@ -1,6 +1,6 @@
 # PSYamlTUI guide for AI assistants
 
-Everything needed to write PSYamlTUI menus and launchers in one file. People can read it too. For the full detail see [menu-yaml-reference.md](menu-yaml-reference.md); for working on the module's own code see [AGENTS.md](../AGENTS.md).
+Everything needed to write PSYamlTUI menus and launchers in one file. People can read it too. The same text ships inside the module: `Get-Help about_PSYamlTUI` shows it offline, for the installed version. For the full detail see [menu-yaml-reference.md](menu-yaml-reference.md); for working on the module's own code see [AGENTS.md](../AGENTS.md).
 
 ## What it is
 

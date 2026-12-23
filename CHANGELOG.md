@@ -2,6 +2,16 @@
 
 Changes that users of PSYamlTUI will notice, newest first. Versions follow [semantic versioning](https://semver.org/). Releases before 1.6.0 are listed on the [GitHub releases page](https://github.com/dan-metzler/PSYamlTUI/releases).
 
+## 1.9.1
+
+### Added
+
+- The AI guide is installed with the module as a help topic: `Get-Help about_PSYamlTUI` shows it offline, matching the installed version.
+
+### Changed
+
+- `llms.txt` links to the raw files on GitHub, so tools that fetch them get the plain text instead of a web page.
+
 ## 1.9.0
 
 ### Added

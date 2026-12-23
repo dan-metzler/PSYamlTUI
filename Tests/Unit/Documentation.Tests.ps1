@@ -103,6 +103,24 @@ Describe 'Documentation' {
         }
     }
 
+    Context 'Help topic about_PSYamlTUI' {
+        It 'is generated from the current Docs/ai-guide.md' {
+            . (Join-Path $script:repoRoot 'Build\ConvertTo-AboutHelp.ps1')
+            $expected = ConvertTo-AboutHelp -MarkdownPath (Join-Path $script:repoRoot 'Docs\ai-guide.md')
+            $actual = [System.IO.File]::ReadAllText((Join-Path $script:repoRoot 'Source\en-US\about_PSYamlTUI.help.txt'))
+            ($actual -replace '\r\n', "`n") | Should -BeExactly ($expected -replace '\r\n', "`n") -Because 'after changing Docs/ai-guide.md run: . .\Build\ConvertTo-AboutHelp.ps1; Update-AboutHelp'
+        }
+
+        It 'is plain ASCII, so Windows PowerShell 5.1 shows it correctly' {
+            $bytes = [System.IO.File]::ReadAllBytes((Join-Path $script:repoRoot 'Source\en-US\about_PSYamlTUI.help.txt'))
+            @($bytes | Where-Object { $_ -gt 127 }).Count | Should -Be 0
+        }
+
+        It 'is found by Get-Help once the module is loaded' {
+            (Get-Help -Name about_PSYamlTUI | Out-String) | Should -Match 'Test-MenuFile'
+        }
+    }
+
     Context 'Links' {
         It 'every relative link in <File> points at a file that exists' -TestCases $script:_docFiles {
             param($File)
@@ -119,9 +137,10 @@ Describe 'Documentation' {
             $missing | Should -BeNullOrEmpty
         }
 
-        It 'every repository link in llms.txt points at a file that exists' {
+        It 'every repository link in llms.txt is a raw link to a file that exists' {
             $text = Get-Content -Path (Join-Path $script:repoRoot 'llms.txt') -Raw
-            $links = [regex]::Matches($text, 'https://github\.com/dan-metzler/PSYamlTUI/blob/main/([^)\s#]+)')
+            $text | Should -Not -Match 'github\.com/dan-metzler/PSYamlTUI/blob/' -Because 'raw links give agents the plain file instead of a web page'
+            $links = [regex]::Matches($text, 'https://raw\.githubusercontent\.com/dan-metzler/PSYamlTUI/main/([^)\s#]+)')
             $links.Count | Should -BeGreaterThan 3
             $missing = foreach ($m in $links) {
                 if (-not (Test-Path -LiteralPath (Join-Path $script:repoRoot $m.Groups[1].Value))) { $m.Groups[1].Value }

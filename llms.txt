@@ -2,24 +2,24 @@
 
 > PowerShell module (Windows PowerShell 5.1 and PowerShell 7+) that turns a YAML file into an interactive terminal menu. Items open submenus, run .ps1 scripts, or call PowerShell functions, in the foreground or as background jobs. Exports Start-Menu (opens the menu) and Test-MenuFile (checks a menu without opening it). Install: Install-Module PSYamlTUI.
 
-When writing a menu: the root file needs a top-level `menu:` key with `items:`; imported files need `items:` only; keys are lower case; script and import paths are relative to the root menu's folder and must stay inside it; `call` must not contain | ; & >. Verify a menu with `Test-MenuFile -Path .\menu.yaml` (Start-Menu is interactive).
+When writing a menu: the root file needs a top-level `menu:` key with `items:`; imported files need `items:` only; keys are lower case; script and import paths are relative to the root menu's folder and must stay inside it; `call` must not contain | ; & >. Verify a menu with `Test-MenuFile -Path .\menu.yaml` (Start-Menu is interactive). With the module installed, `Get-Help about_PSYamlTUI` shows the AI guide offline, matching the installed version.
 
 ## Docs
 
-- [AI guide](https://github.com/dan-metzler/PSYamlTUI/blob/main/Docs/ai-guide.md): everything needed to write menus and launchers, in one file
-- [Menu YAML reference](https://github.com/dan-metzler/PSYamlTUI/blob/main/Docs/menu-yaml-reference.md): every key and feature in detail, including background (async) items and -JobSession
-- [README](https://github.com/dan-metzler/PSYamlTUI/blob/main/README.md): install, quick start, Start-Menu and Test-MenuFile parameters, themes, navigation
-- [vars.yaml vs -Context](https://github.com/dan-metzler/PSYamlTUI/blob/main/Docs/vars-vs-context.md): where {{token}} values come from
-- [Hook functions](https://github.com/dan-metzler/PSYamlTUI/blob/main/Docs/hook-function-best-practices.md): writing `before` hooks
-- [Root-jail security](https://github.com/dan-metzler/PSYamlTUI/blob/main/Docs/root-jail-security.md): script path rules and -AllowExternalScripts
+- [AI guide](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/ai-guide.md): everything needed to write menus and launchers, in one file
+- [Menu YAML reference](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/menu-yaml-reference.md): every key and feature in detail, including background (async) items and -JobSession
+- [README](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/README.md): install, quick start, Start-Menu and Test-MenuFile parameters, themes, navigation
+- [vars.yaml vs -Context](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/vars-vs-context.md): where {{token}} values come from
+- [Hook functions](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/hook-function-best-practices.md): writing `before` hooks
+- [Root-jail security](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/root-jail-security.md): script path rules and -AllowExternalScripts
 
 ## Reference
 
-- [menu.schema.json](https://github.com/dan-metzler/PSYamlTUI/blob/main/menu.schema.json): JSON schema for menu, import and vars files
-- [Examples](https://github.com/dan-metzler/PSYamlTUI/blob/main/Docs/Examples/README.md): runnable simple, intermediate and advanced menus with launchers
-- [CHANGELOG](https://github.com/dan-metzler/PSYamlTUI/blob/main/CHANGELOG.md): changes by version
+- [menu.schema.json](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/menu.schema.json): JSON schema for menu, import and vars files
+- [Examples](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/Docs/Examples/README.md): runnable simple, intermediate and advanced menus with launchers
+- [CHANGELOG](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/CHANGELOG.md): changes by version
 
 ## Optional
 
-- [AGENTS.md](https://github.com/dan-metzler/PSYamlTUI/blob/main/AGENTS.md): for working on the module's own code (build, tests, rules)
-- [CONTRIBUTING](https://github.com/dan-metzler/PSYamlTUI/blob/main/CONTRIBUTING.md): how to contribute
+- [AGENTS.md](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/AGENTS.md): for working on the module's own code (build, tests, rules)
+- [CONTRIBUTING](https://raw.githubusercontent.com/dan-metzler/PSYamlTUI/main/CONTRIBUTING.md): how to contribute
