@@ -2,7 +2,7 @@
 
 Changes that users of PSYamlTUI will notice, newest first. Versions follow [semantic versioning](https://semver.org/). Releases before 1.6.0 are listed on the [GitHub releases page](https://github.com/dan-metzler/PSYamlTUI/releases).
 
-## Unreleased
+## 1.9.0
 
 ### Added
 
