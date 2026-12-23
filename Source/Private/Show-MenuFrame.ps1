@@ -491,6 +491,22 @@ function Show-MenuFrame {
 
 # -- Key action resolver + footer builder -------------------------------------
 
+function Get-DefaultKeyBinding {
+    # The key bindings Start-Menu and Test-MenuFile use when none are given.
+    # A new hashtable each call, so callers may change it.
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param()
+    return @{
+        Up     = [System.ConsoleKey]::UpArrow
+        Down   = [System.ConsoleKey]::DownArrow
+        Select = [System.ConsoleKey]::Enter
+        Back   = @([System.ConsoleKey]::Escape, 'B')
+        Quit   = 'Q'
+        Home   = 'H'
+    }
+}
+
 function Assert-KeyBindings {
     # Validates a key bindings hashtable before the menu starts.
     # Throws a descriptive error for any of these problems:

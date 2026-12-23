@@ -97,7 +97,7 @@
         },
         "async": {
           "type": "boolean",
-          "description": "When true, collects the call's parameters (prompting for missing mandatory ones) and then runs it in a background thread job. Press J in the menu for the jobs screen. Windows PowerShell 5.1 needs the Microsoft.PowerShell.ThreadJob module."
+          "description": "When true, collects the call's parameters (prompting for missing mandatory ones) and then runs it in a background thread job. Press J in the menu for the jobs screen. If the job asks something while it runs (Read-Host, Get-Credential, a confirmation), it pauses and the menu asks the user. Works on Windows PowerShell 5.1 too (ThreadJob is bundled)."
         },
         "call": {
           "type": "string",

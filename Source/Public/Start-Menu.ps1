@@ -91,14 +91,8 @@ function Start-Menu {
         # Actions: Up, Down, Select, Back, Quit, Home, Jobs (Jobs defaults to 'J'
         # when the menu has 'async: true' items)
         [Parameter()]
-        [hashtable]$KeyBindings = @{
-            Up     = [System.ConsoleKey]::UpArrow
-            Down   = [System.ConsoleKey]::DownArrow
-            Select = [System.ConsoleKey]::Enter
-            Back   = @([System.ConsoleKey]::Escape, 'B')
-            Quit   = 'Q'
-            Home   = 'H'
-        },
+        # Default: Up/Down arrows, Enter, Esc or B for Back, Q, H (Get-DefaultKeyBinding).
+        [hashtable]$KeyBindings = (Get-DefaultKeyBinding),
 
         # Border style for the menu frame. Single, Double, Rounded, Heavy, or ASCII.
         # Falls back to ASCII automatically on terminals that do not support Unicode.

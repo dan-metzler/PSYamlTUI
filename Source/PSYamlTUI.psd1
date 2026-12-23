@@ -17,7 +17,7 @@
         }
     }
 
-    FunctionsToExport = @('Start-Menu')
+    FunctionsToExport = @('Start-Menu', 'Test-MenuFile')
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()

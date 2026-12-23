@@ -28,7 +28,8 @@ PSYamlTUI turns a simple YAML file into a fully navigable terminal UI - recursiv
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [VS Code setup](#vs-code-setup)
-- [Parameter reference](#parameter-reference)
+- [Parameter reference](#start-menu-parameter-reference)
+- [Checking a menu file](#checking-a-menu-file-test-menufile)
 - [YAML schema](#yaml-schema)
 - [Guides](#guides)
 - [Navigation](#navigation)
@@ -53,6 +54,7 @@ PSYamlTUI turns a simple YAML file into a fully navigable terminal UI - recursiv
 | Token substitution | Use `{{key}}` placeholders with values from `vars.yaml`, `-VarsPath`, or `-Context`. |
 | Before hooks | Gate branch access or leaf execution with reusable hook functions. |
 | Background items | Mark an item `async: true` to run it in the background, with a jobs screen to follow its output. If the job asks something (`Read-Host`, `Get-Credential`, a confirmation), it pauses and the menu asks you. |
+| Menu checks | `Test-MenuFile` checks a menu and its imports without opening it: missing scripts, unknown parameter names, key typos, hidden hotkeys. Handy in CI and for AI agents writing menus. |
 | Status bar | Show context such as connected user, environment, or any runtime metadata. |
 | Safe execution | Calls scripts/functions via `&` with path validation, root-jail enforcement, and injection checks. |
 | PowerShell 5.1 and 7+ | Works on both Windows PowerShell and PowerShell Core. |
@@ -201,8 +203,41 @@ The formatter enforces this automatically on save, so you generally do not need 
 | `-ThemePath` | string | none | YAML/JSON theme file path |
 | `-StatusData` | hashtable | none | Status bar key/value pairs |
 | `-Timer` | switch | off | Shows elapsed execution time after leaf actions |
+| `-IndexNavigation` | switch | off | Number the items and select by typing the number, for slow or remote terminals ([details](#index-navigation-mode)) |
 | `-JobSession` | hashtable | none | Hands a sign-in session to background (`async`) jobs: `@{ Export = { Get-PASSession }; Import = { param($State) Use-PASSession -Session $State } }` ([details](Docs/menu-yaml-reference.md#sign-ins-and-sessions--jobsession)) |
 | `-AllowExternalScripts` | switch | off | Lets `call` run scripts outside the root menu folder. Only use with menus you trust ([details](Docs/root-jail-security.md#allowing-external-scripts)) |
+
+---
+
+## Checking a menu file (Test-MenuFile)
+
+`Test-MenuFile` loads a menu the way `Start-Menu` does (vars.yaml, imports and `{{tokens}}` included) and reports problems without opening the menu or running anything:
+
+```powershell
+Test-MenuFile -Path .\menu.yaml
+
+# Path      : C:\menus\menu.yaml
+# IsValid   : False
+# ItemCount : 12
+# Errors    : {Tools > Deploy: params: 'Servr' is not a parameter of './scripts/Deploy.ps1'.}
+# Warnings  : {Tools > Cleanup: unknown key 'asynch' in menu.yaml is ignored. ...}
+
+# In a build or CI step:
+if (-not (Test-MenuFile -Path .\menu.yaml -Quiet)) { throw 'menu.yaml has errors' }
+```
+
+**Errors** mean the menu or an item will not work: the file does not load, a script is missing or outside the menu folder, a `params` key is not a parameter of the script, function or hook, an `async` item reads the console directly, or `-KeyBindings` is invalid. **Warnings** are worth a look: unknown keys (typos are otherwise ignored), functions or hooks not loaded in this session, two items with the same hotkey, and hotkeys hidden by a bound key.
+
+Run it after the same `Import-Module` and dot-sourcing as your launcher, so functions and hooks can be found.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `-Path` | string | `.\menu.yaml` | Root menu YAML path |
+| `-VarsPath` | string | auto `.\vars.yaml` | Vars YAML path, as for `Start-Menu` |
+| `-Context` | hashtable | none | Runtime token values, as for `Start-Menu` |
+| `-KeyBindings` | hashtable | defaults | The bindings your launcher uses, to check them and the hotkeys they hide |
+| `-AllowExternalScripts` | switch | off | Allow script paths outside the menu folder, as for `Start-Menu` |
+| `-Quiet` | switch | off | Return only `$true` (no errors) or `$false` |
 
 ---
 
@@ -213,6 +248,8 @@ The formatter enforces this automatically on save, so you generally do not need 
 - [Docs/hook-function-best-practices.md](Docs/hook-function-best-practices.md) → how to write reliable hook functions
 - [Docs/root-jail-security.md](Docs/root-jail-security.md) → how script path security and root-jail enforcement work
 - [Docs/Examples/README.md](Docs/Examples/README.md) → runnable simple, intermediate, and advanced examples
+- [Docs/ai-guide.md](Docs/ai-guide.md) → everything an AI assistant needs to write menus and launchers, in one file (index: [llms.txt](llms.txt))
+- [CHANGELOG.md](CHANGELOG.md) → what changed in each version
 
 ---
 
@@ -402,7 +439,7 @@ Start-Menu -Path .\menu.yaml -ThemePath .\theme.yaml
 
 If you found a bug or have an idea, opening an issue first is helpful (but not required) so we can align on scope.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for more details. AI coding agents: see [AGENTS.md](AGENTS.md).
 
 ---
 
