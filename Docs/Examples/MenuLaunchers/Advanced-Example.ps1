@@ -21,14 +21,12 @@ New-ExampleApiSession -User $currentUser
 
 # Background jobs load fresh copies of modules, without that session. -JobSession
 # hands it over: Export runs in the menu when a job starts, Import runs inside the
-# job. Import cannot see this script's variables, so Export passes the module path.
+# job, after Modules are imported there.
 $jobSession = @{
-    Export = { @{ Session = Get-ExampleApiSession; Module = (Get-Module -Name ExampleApi).Path } }
-    Import = {
-        param($State)
-        Import-Module -Name $State.Module
-        Use-ExampleApiSession -Session $State.Session
-    }
+    # ExampleApi is loaded by path, not installed: each job imports it from the same file.
+    Modules = 'ExampleApi'
+    Export  = { Get-ExampleApiSession }
+    Import  = { param($State) Use-ExampleApiSession -Session $State }
 }
 
 $statusData = @{

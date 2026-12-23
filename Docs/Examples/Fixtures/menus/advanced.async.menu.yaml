@@ -3,12 +3,13 @@
 # Works on Windows PowerShell 5.1 too: the module bundles ThreadJob.
 items:
   - label: 'Slow count (20 seconds)'
-    description: 'Runs in the background; press J to watch it'
+    description: 'Runs in the background; press J to see its progress, Enter to watch its output live'
     hotkey: 'S'
     async: true
     call: './scripts/Start-ExampleSlowCount.ps1'
     params:
       Seconds: 20
+      Verbose: true
 
   - label: 'Greet someone (asks for a name)'
     description: 'Name is mandatory and not in the YAML, so it is asked for. Ctrl+C or Esc cancels'

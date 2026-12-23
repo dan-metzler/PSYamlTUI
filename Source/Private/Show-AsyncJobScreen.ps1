@@ -41,6 +41,22 @@ function Get-AsyncWindowHeight {
     return $height
 }
 
+function Get-AsyncWindowWidth {
+    # Console columns, or 80 where the host cannot say.
+    $width = 0
+    try { $width = [Console]::WindowWidth } catch {}
+    if ($width -le 0) { $width = 80 }
+    return $width
+}
+
+function Format-AsyncProgressText {
+    # A job's progress text cut to fit Width, or empty.
+    param([string]$Text, [int]$Width)
+    if ([string]::IsNullOrEmpty($Text) -or $Width -lt 8) { return '' }
+    if ($Text.Length -le $Width) { return $Text }
+    return $Text.Substring(0, $Width - 3) + '...'
+}
+
 function Get-AsyncStateColor {
     # Color for a job state on the jobs screen.
     param([string]$State)
@@ -227,6 +243,9 @@ function Invoke-AsyncMenuSelection {
 
         # Read the session now, after any prompts, so the job gets the current one.
         $startArgs = @{ Node = $Node; RootDir = $RootDir; Splat = $splat; AllowExternalScripts = $AllowExternalScripts }
+        if ($null -ne $JobSession -and $JobSession.ContainsKey('Modules')) {
+            $startArgs['SessionModules'] = @(Resolve-JobSessionModule -Modules @($JobSession['Modules']))
+        }
         if ($null -ne $JobSession -and $JobSession['Import'] -is [scriptblock]) {
             $startArgs['SessionImport'] = $JobSession['Import'].ToString()
             if ($JobSession['Export'] -is [scriptblock]) {
@@ -236,6 +255,7 @@ function Invoke-AsyncMenuSelection {
                 catch {
                     throw "Could not read the session to pass to the job (Start-Menu -JobSession Export): $($_.Exception.Message)"
                 }
+                if ($null -eq $startArgs['SessionState']) { $startArgs['SessionExportEmpty'] = $true }
             }
         }
         $entry = Start-AsyncMenuAction @startArgs
@@ -308,7 +328,14 @@ function Test-AsyncEntryWaiting {
 function Show-AsyncJobOutput {
     <#
     .SYNOPSIS
-        Shows one job's output, messages and errors so far. Any key returns.
+        Shows one job's output, messages and errors; any key returns.
+    .DESCRIPTION
+        Lines are shown in the order the job wrote them (grouped by stream when the
+        job has no stream log; see Receive-AsyncMenuJob). While the job runs, new
+        lines are added as they come, checked every RefreshMs, until it finishes or
+        a key is pressed.
+    .PARAMETER RefreshMs
+        How often to look for new output while the job runs.
     #>
     [CmdletBinding()]
     param(
@@ -321,34 +348,68 @@ function Show-AsyncJobOutput {
         [Parameter(Mandatory)]
         [hashtable]$Chars,
 
-        [PSCustomObject]$TermProfile
+        [PSCustomObject]$TermProfile,
+
+        [int]$RefreshMs = 500
     )
 
     $info = Get-AsyncMenuJob | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
     if ($null -eq $info) { return }
+    $ordered = Test-AsyncJobOrdered -Id $Id
+    $wasRunning = $info.IsRunning
 
-    Clear-ConsoleSafe -TermProfile $TermProfile -Full
-    Write-BorderedText -Title "Job #$Id" -Text $info.Label -Details "$($info.State), $(Format-AsyncElapsed -Elapsed $info.Elapsed)" `
-        -TextColor $Theme.Title -BorderColor $Theme.Border -Chars $Chars
-    Write-Host ''
-
-    # A job keeps each stream separately, so the order between streams is lost.
-    # Show them grouped: messages (Write-Host), then output, then warnings and
-    # other notes, then errors.
-    $records = @(Receive-AsyncMenuJob -Id $Id)
-    if ($records.Count -eq 0) {
-        $none = if ($info.IsRunning) { '  (no output yet)' } else { '  (no output)' }
-        Write-AsyncLine -Text $none -Color $Theme.ItemDescription
-    }
-    foreach ($line in @(ConvertTo-AsyncOutputLine -Records $records -Separators)) {
-        Write-AsyncLine -Text $line.Text -Color $line.Color
-    }
-    if ($info.IsRunning) {
+    # Header and every line so far. Returns how many records were shown.
+    $drawAll = {
+        Clear-ConsoleSafe -TermProfile $TermProfile -Full
+        Write-BorderedText -Title "Job #$Id" -Text $info.Label -Details "$($info.State), $(Format-AsyncElapsed -Elapsed $info.Elapsed)" `
+            -TextColor $Theme.Title -BorderColor $Theme.Border -Chars $Chars
         Write-Host ''
-        Write-AsyncLine -Text '  Still running: this is the output so far.' -Color $Theme.ItemDescription
+        if ($info.IsRunning) {
+            Write-AsyncLine -Text '  New output is added as the job writes it. Press any key to return to the jobs list.' -Color $Theme.ItemDescription
+            Write-Host ''
+        }
+        $all = @(Receive-AsyncMenuJob -Id $Id)
+        if ($all.Count -eq 0 -and -not $info.IsRunning) {
+            Write-AsyncLine -Text '  (no output)' -Color $Theme.ItemDescription
+        }
+        foreach ($l in @(ConvertTo-AsyncOutputLine -Records $all)) { Write-AsyncLine -Text $l.Text -Color $l.Color }
+        $all.Count
+    }
+
+    $shown = [int](@(& $drawAll) | Select-Object -Last 1)
+    $waitingNoticeShown = $false
+    $lastCheck = [datetime]::Now
+    while ($info.IsRunning) {
+        $key = Read-ConsoleKey -NonBlocking
+        if ($null -ne $key) { return }
+        Start-Sleep -Milliseconds 50
+        if (([datetime]::Now - $lastCheck).TotalMilliseconds -lt $RefreshMs) { continue }
+        $lastCheck = [datetime]::Now
+
+        $info = Get-AsyncMenuJob | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+        if ($null -eq $info) { return }
+        if ($ordered) {
+            $new = @(Receive-AsyncMenuJob -Id $Id -Skip $shown)
+            foreach ($l in @(ConvertTo-AsyncOutputLine -Records $new)) { Write-AsyncLine -Text $l.Text -Color $l.Color }
+            $shown += $new.Count
+        }
+        elseif (@(Receive-AsyncMenuJob -Id $Id).Count -ne $shown) {
+            # Grouped by stream: a new line can belong anywhere, so draw it all again.
+            $shown = [int](@(& $drawAll) | Select-Object -Last 1)
+        }
+        if ($null -ne $info.Prompt -and -not $waitingNoticeShown) {
+            Write-Host ''
+            Write-AsyncLine -Text '  The job is waiting for input: return to the jobs list to answer it.' -Color 'Cyan'
+            $waitingNoticeShown = $true
+        }
     }
 
     Write-Host ''
+    if ($wasRunning) {
+        $state = if ($info.HasErrors -and $info.State -eq 'Completed') { 'Completed (errors)' } else { $info.State }
+        Write-AsyncLine -Text "  Job finished: $state, $(Format-AsyncElapsed -Elapsed $info.Elapsed)." -Color (Get-AsyncStateColor -State $state)
+        Write-Host ''
+    }
     Write-AsyncLine -Text '  Press any key to return to the jobs list...' -Color $Theme.FooterText
     $null = Read-ConsoleKey
 }
@@ -394,7 +455,7 @@ function Show-AsyncJobScreen {
         # Redraw at once when any job changes state. Otherwise the last job to
         # finish would stay 'Running' on screen: the timed redraw below stops as
         # soon as nothing is running.
-        $states = ($jobs | ForEach-Object { "$($_.Id)=$($_.State)/$($_.HasErrors)" }) -join ';'
+        $states = ($jobs | ForEach-Object { "$($_.Id)=$($_.State)/$($_.HasErrors)/$($_.Progress)" }) -join ';'
         if ($states -ne $lastStates) { $redraw = $true }
 
         if ($redraw -or ($anyRunning -and ([datetime]::Now - $lastDraw).TotalMilliseconds -ge 1000)) {
@@ -411,8 +472,10 @@ function Show-AsyncJobScreen {
             }
             # Show only the rows that fit (header 4 lines, footer 2, a spare line),
             # following the selection, so the header never scrolls away.
-            # One line fewer when the "waiting for input" hint is shown.
-            $reserved = if ($waitingCount -gt 0) { 8 } else { 7 }
+            # One line fewer when the "waiting for input" hint is shown, and one for
+            # the selected job's progress.
+            $reserved = if ($waitingCount -gt 0) { 9 } else { 8 }
+            $width = Get-AsyncWindowWidth
             $fit = [Math]::Max(3, (Get-AsyncWindowHeight) - $reserved)
             $rows = if ($jobs.Count -gt $fit) { [Math]::Max(1, $fit - 2) } else { $jobs.Count }
             $top = Get-AsyncListTop -Count $jobs.Count -Selected $selected -Rows $rows -Top $top
@@ -436,7 +499,15 @@ function Show-AsyncJobScreen {
                 $belowText = if ($below -gt 0) { "  ... $below more below" } else { '' }
                 Write-AsyncLine -Text $belowText -Color $Theme.ItemDescription
             }
-            Write-Host ''
+            # The selected job's progress (its latest Write-Progress), on its own line.
+            $selectedProgress = ''
+            if ($jobs.Count -gt 0) { $selectedProgress = Format-AsyncProgressText -Text ([string]$jobs[$selected].Progress) -Width ($width - 22) }
+            if ($selectedProgress -ne '') {
+                Write-AsyncLine -Text ("  Progress of #{0}: {1}" -f $jobs[$selected].Id, $selectedProgress) -Color $Theme.ItemDescription
+            }
+            else {
+                Write-Host ''
+            }
             if ($waitingCount -gt 0) {
                 Write-AsyncLine -Text "  A job waiting for input is paused: select it and press [$selectKey] to answer." -Color 'Cyan'
             }

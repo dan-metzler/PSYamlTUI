@@ -70,12 +70,16 @@ function Assert-JobSession {
     .DESCRIPTION
         -JobSession carries a sign-in session (or anything else) from the menu into
         each background job. It is a hashtable with:
-          Import  (required) A scriptblock run inside the job before the item's
+          Modules (optional) Names or paths of modules to import in each job
+                  before Import runs. A module loaded in the menu is imported
+                  from the same file, so the job gets the same version.
+          Import  (optional) A scriptblock run inside the job before the item's
                   call, given what Export returned as its first argument.
           Export  (optional) A scriptblock run in the menu each time a job starts;
-                  whatever it returns is passed to Import.
-        Import is re-created inside the job from its text, so it cannot see the
-        launcher's variables: pass anything it needs through Export.
+                  whatever it returns is passed to Import. Needs Import.
+        At least one of Modules and Import is needed. Import is re-created inside
+        the job from its text, so it cannot see the launcher's variables: pass
+        anything it needs through Export.
     #>
     [CmdletBinding()]
     param(
@@ -84,15 +88,166 @@ function Assert-JobSession {
 
     if ($null -eq $JobSession) { return }
     foreach ($key in $JobSession.Keys) {
-        if ([string]$key -notin @('Export', 'Import')) {
-            throw "-JobSession: unknown key '$key'. Use Export (runs in the menu when a job starts) and Import (runs inside the job)."
+        if ([string]$key -notin @('Export', 'Import', 'Modules')) {
+            throw "-JobSession: unknown key '$key'. Use Modules (modules to import in each job), Export (runs in the menu when a job starts) and Import (runs inside the job)."
         }
     }
-    if (-not $JobSession.ContainsKey('Import') -or $JobSession['Import'] -isnot [scriptblock]) {
-        throw "-JobSession needs Import = { param(`$State) ... }: a scriptblock run inside each background job, for example { param(`$State) Use-PASSession -Session `$State }."
+    if ($JobSession.ContainsKey('Import') -and $JobSession['Import'] -isnot [scriptblock]) {
+        throw "-JobSession: Import must be a scriptblock run inside each background job, for example { param(`$State) Use-PASSession -Session `$State }."
     }
     if ($JobSession.ContainsKey('Export') -and $JobSession['Export'] -isnot [scriptblock]) {
         throw "-JobSession: Export must be a scriptblock, for example { Get-PASSession }."
+    }
+    if ($JobSession.ContainsKey('Modules')) {
+        foreach ($m in @($JobSession['Modules'])) {
+            if ($m -isnot [string] -or [string]::IsNullOrWhiteSpace($m)) {
+                throw "-JobSession: Modules must be module names or paths, for example Modules = @('psPAS')."
+            }
+        }
+    }
+    if (-not $JobSession.ContainsKey('Import') -and -not $JobSession.ContainsKey('Modules')) {
+        throw "-JobSession needs Import = { param(`$State) ... }, a scriptblock run inside each background job (for example { param(`$State) Use-PASSession -Session `$State }), or Modules = @('...'), modules to import in each job."
+    }
+    if ($JobSession.ContainsKey('Export') -and -not $JobSession.ContainsKey('Import')) {
+        throw "-JobSession: Export needs Import. What Export returns is passed to Import inside the job."
+    }
+}
+
+function Resolve-JobSessionModule {
+    <#
+    .SYNOPSIS
+        Turns -JobSession Modules entries into what Import-Module in a job needs.
+    .DESCRIPTION
+        For each entry:
+          - a name of a module loaded in this session: the file it was loaded from
+            (its manifest when it has one), so the job gets the same version;
+          - a name of an installed module: the name (the job loads the newest);
+          - a .psd1, .psm1 or .dll path: the full path;
+          - a module folder, also a versioned one (...\psPAS\7.0.242): the module
+            file in it.
+        Throws a message naming the entry when one cannot be resolved.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [object[]]$Modules
+    )
+
+    foreach ($m in @($Modules)) {
+        if ($null -eq $m -or [string]::IsNullOrWhiteSpace([string]$m)) { continue }
+        $name = [string]$m
+        $looksLikePath = $name -match '[\\/]' -or $name -match '\.(psd1|psm1|dll)$'
+        if ($looksLikePath -or (Test-Path -LiteralPath $name)) {
+            if (-not (Test-Path -LiteralPath $name)) {
+                throw "-JobSession Modules: '$name' was not found."
+            }
+            $item = Get-Item -LiteralPath $name
+            if (-not $item.PSIsContainer) {
+                if ($item.Extension -notin @('.psd1', '.psm1', '.dll')) {
+                    throw "-JobSession Modules: '$name' is not a module file. Give a module name or the path of its .psd1, .psm1 or .dll file."
+                }
+                $item.FullName
+                continue
+            }
+            # A folder: the module file named after it, or after its parent when the
+            # folder is a version number.
+            $moduleName = $item.Name
+            $parsed = $null
+            if ([version]::TryParse($item.Name, [ref]$parsed) -and $null -ne $item.Parent) { $moduleName = $item.Parent.Name }
+            $found = $null
+            foreach ($ext in @('.psd1', '.psm1', '.dll')) {
+                $candidate = Join-Path -Path $item.FullName -ChildPath ($moduleName + $ext)
+                if (Test-Path -LiteralPath $candidate) { $found = $candidate; break }
+            }
+            if ($null -eq $found) {
+                throw "-JobSession Modules: the folder '$name' has no module file named $moduleName.psd1 or $moduleName.psm1. Give the module's name or the path of its .psd1 or .psm1 file."
+            }
+            $found
+            continue
+        }
+
+        $loaded = Get-Module -Name $name | Select-Object -First 1
+        if ($null -ne $loaded -and -not [string]::IsNullOrEmpty($loaded.Path)) {
+            $manifest = Join-Path -Path $loaded.ModuleBase -ChildPath ($loaded.Name + '.psd1')
+            if (Test-Path -LiteralPath $manifest) { $manifest } else { $loaded.Path }
+            continue
+        }
+        if ($null -ne (Get-Module -Name $name -ListAvailable | Select-Object -First 1)) {
+            $name
+            continue
+        }
+        throw "-JobSession Modules: no module named '$name' is loaded or installed."
+    }
+}
+
+function Test-JobSessionHandoff {
+    <#
+    .SYNOPSIS
+        Tries a -JobSession value as a job would use it; returns the problems found.
+    .DESCRIPTION
+        For Test-MenuFile. Checks the value as Start-Menu does, resolves Modules,
+        runs Export here, then runs Modules and Import (given Export's result) in
+        one test thread job that calls nothing else. Questions asked in that job
+        fail at once instead of waiting. Outputs objects with Severity (Error or
+        Warning) and Message.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable]$JobSession,
+
+        [int]$TimeoutSeconds = 60
+    )
+
+    $problem = { param($Severity, $Message) [PSCustomObject]@{ Severity = $Severity; Message = $Message } }
+    try { Assert-JobSession -JobSession $JobSession }
+    catch { & $problem 'Error' $_.Exception.Message; return }
+
+    $startArgs = @{
+        Node    = [PSCustomObject]@{ NodeType = 'FUNCTION'; Label = 'Test-MenuFile -JobSession check'; Call = 'Write-Output'; Params = @{} }
+        RootDir = [System.IO.Path]::GetTempPath()
+        Splat   = @{ InputObject = 'PSYamlTUI job session check' }
+    }
+    if ($JobSession.ContainsKey('Modules')) {
+        try { $startArgs['SessionModules'] = @(Resolve-JobSessionModule -Modules @($JobSession['Modules'])) }
+        catch { & $problem 'Error' $_.Exception.Message; return }
+    }
+    if ($JobSession['Import'] -is [scriptblock]) {
+        $startArgs['SessionImport'] = $JobSession['Import'].ToString()
+        if ($JobSession['Export'] -is [scriptblock]) {
+            try { $startArgs['SessionState'] = & $JobSession['Export'] }
+            catch { & $problem 'Error' "-JobSession Export failed: $($_.Exception.Message)"; return }
+            if ($null -eq $startArgs['SessionState']) {
+                $startArgs['SessionExportEmpty'] = $true
+                & $problem 'Warning' '-JobSession Export returned nothing, so jobs would get no session. Sign in before checking (and before Start-Menu), as the launcher does.'
+            }
+        }
+    }
+
+    $savedDetached = $script:YamlTUI_PromptsDetached
+    $entry = $null
+    try {
+        # Nobody can answer a question in the test job: fail it at once.
+        $script:YamlTUI_PromptsDetached = $true
+        $entry = Start-AsyncMenuAction @startArgs
+        if ($null -eq (Wait-Job -Job $entry.Job -Timeout $TimeoutSeconds)) {
+            & $problem 'Warning' "-JobSession: the test job did not finish in $TimeoutSeconds seconds; Modules or Import may be waiting for something."
+        }
+        elseif ([string]$entry.Job.State -ne 'Completed') {
+            $why = @(Receive-AsyncMenuJob -Id $entry.Job.Id | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join ' '
+            & $problem 'Error' "-JobSession did not work in a test background job: $why"
+        }
+    }
+    catch {
+        & $problem 'Error' "-JobSession could not be checked in a test background job: $($_.Exception.Message)"
+    }
+    finally {
+        $script:YamlTUI_PromptsDetached = $savedDetached
+        if ($null -ne $entry) {
+            if ($null -ne $entry.JobHost) { $entry.JobHost.JobUI.Stop() }
+            Remove-Job -Job $entry.Job -Force -ErrorAction SilentlyContinue
+            [void](Get-AsyncJobRegistry).Remove($entry)
+        }
     }
 }
 
@@ -167,6 +322,7 @@ function Assert-ThreadJobAvailable {
     else {
         try {
             Import-Module -Name $bundled -ErrorAction Stop
+            Write-Verbose "PSYamlTUI: no ThreadJob module is installed; loaded the bundled copy from $bundled"
         }
         catch {
             $reason = "its bundled copy could not be loaded: $($_.Exception.Message)"
@@ -194,7 +350,7 @@ function Initialize-AsyncJobHost {
     [OutputType([bool])]
     param()
 
-    $expectedRevision = 1
+    $expectedRevision = 2
     $type = 'PSYamlTUI.JobHost' -as [type]
     if ($null -eq $type) {
         $source = Get-ModuleLibFile -RelativePath 'PSYamlTUI.JobHost.cs'
@@ -349,6 +505,11 @@ function Start-AsyncMenuAction {
         the call's own module is loaded, so it can hand that module its session.
     .PARAMETER SessionState
         What -JobSession Export returned in the menu, for SessionImport.
+    .PARAMETER SessionExportEmpty
+        Export ran and returned nothing. Only used to explain an Import failure.
+    .PARAMETER SessionModules
+        Modules to import in the job before SessionImport (from Start-Menu
+        -JobSession Modules, already resolved by Resolve-JobSessionModule).
     .OUTPUTS
         The registry entry for the new job.
     #>
@@ -367,7 +528,11 @@ function Start-AsyncMenuAction {
 
         [string]$SessionImport,
 
-        [object]$SessionState
+        [object]$SessionState,
+
+        [switch]$SessionExportEmpty,
+
+        [string[]]$SessionModules
     )
 
     Assert-ThreadJobAvailable
@@ -402,8 +567,10 @@ function Start-AsyncMenuAction {
     }
 
     # Questions the job asks go to this host, for the menu to answer.
+    # The compiled helpers also give the job's output in the order it was written.
+    $hostReady = Initialize-AsyncJobHost
     $jobHost = $null
-    if ((Test-ThreadJobStreamingHost) -and (Initialize-AsyncJobHost)) {
+    if ($hostReady -and (Test-ThreadJobStreamingHost)) {
         $jobHost = [PSYamlTUI.JobHost]::new()
         if ($script:YamlTUI_PromptsDetached -eq $true) { $jobHost.JobUI.SetDetached($true) }
     }
@@ -413,9 +580,10 @@ function Start-AsyncMenuAction {
     $threadJobArgs = @{ Name = "PSYamlTUI: $($Node.Label)" }
     if ($null -ne $jobHost) { $threadJobArgs['StreamingHost'] = $jobHost }
     $job = Start-ThreadJob @threadJobArgs -ArgumentList @(
-        $Node.NodeType, $target, $Splat, $modulePath, $functionDefinition, $SessionImport, $SessionState
+        $Node.NodeType, $target, $Splat, $modulePath, $functionDefinition, $SessionImport, $SessionState,
+        [bool]$SessionExportEmpty, @($SessionModules | Where-Object { $_ })
     ) -ScriptBlock {
-        param($NodeType, $Target, $Splat, $ModulePath, $FunctionDefinition, $SessionImport, $SessionState)
+        param($NodeType, $Target, $Splat, $ModulePath, $FunctionDefinition, $SessionImport, $SessionState, $SessionExportEmpty, $SessionModules)
         # Setup failures stop the job. The call itself keeps the default error
         # handling, so a non-terminating error behaves as it does in the foreground.
         if ($NodeType -eq 'FUNCTION') {
@@ -426,9 +594,17 @@ function Start-AsyncMenuAction {
                 Set-Item -Path "function:global:$Target" -Value ([scriptblock]::Create($FunctionDefinition)) -ErrorAction Stop
             }
         }
-        # Start-Menu -JobSession: hand the session over after the call's module is
-        # loaded (importing it afterwards with -Force would wipe the session).
-        # Any error here, terminating or not, stops the job with a clear message.
+        # Start-Menu -JobSession: load its modules and hand the session over after
+        # the call's module is loaded (importing it afterwards with -Force would
+        # wipe the session). Any error here stops the job with a clear message.
+        foreach ($sessionModule in @($SessionModules)) {
+            try {
+                Import-Module -Name $sessionModule -ErrorAction Stop
+            }
+            catch {
+                throw "Job session module import failed (Start-Menu -JobSession Modules, '$sessionModule'): $($_.Exception.Message)"
+            }
+        }
         if (-not [string]::IsNullOrEmpty($SessionImport)) {
             try {
                 $importBlock = [scriptblock]::Create($SessionImport)
@@ -438,7 +614,14 @@ function Start-AsyncMenuAction {
                 }
             }
             catch {
-                throw "Job session import failed (Start-Menu -JobSession Import): $($_.Exception.Message)"
+                $why = "Job session import failed (Start-Menu -JobSession Import): $($_.Exception.Message)"
+                if ($_.Exception.Message -match 'no valid module file was found') {
+                    $why += ' Import-Module needs a module name or the path of its .psd1 or .psm1 file, not its folder (a versioned folder such as ...\7.0.242 does not work). Listing the module in -JobSession Modules does this for you.'
+                }
+                if ($SessionExportEmpty) {
+                    $why += ' -JobSession Export returned nothing in the menu, so there was no session to hand over: is anyone signed in?'
+                }
+                throw $why
             }
         }
         & $Target @Splat
@@ -450,6 +633,9 @@ function Start-AsyncMenuAction {
         Job     = $job
         # Holds the question the job is waiting on, if any (null without a job host).
         JobHost = $jobHost
+        # Everything the job writes, in order, and its current progress (null when
+        # the compiled helpers are not available; the job's streams are read instead).
+        StreamLog = $(if ($hostReady) { [PSYamlTUI.JobStreamLog]::Attach($job) } else { $null })
         Started = [datetime]::Now
         # ThreadJob reports a job stopped right after it starts as Failed, not
         # Stopped. Remember the request so the jobs screen shows what the user did.
@@ -496,7 +682,9 @@ function Get-AsyncMenuJob {
             IsRunning = $isRunning
             # The question the job is waiting on (a PSYamlTUI.JobPromptRequest), or $null.
             Prompt    = $prompt
-            HasErrors = $null -ne ($entry.Job.ChildJobs | Where-Object { $_.Error.Count -gt 0 } | Select-Object -First 1)
+            HasErrors = $entry.Job.Error.Count -gt 0
+            # What the job is doing, from its latest Write-Progress, or empty.
+            Progress  = $(if ($isRunning) { Get-AsyncJobProgressText -Entry $entry } else { '' })
             Started   = $entry.Started
             Elapsed   = $end - $begin
         }
@@ -506,31 +694,105 @@ function Get-AsyncMenuJob {
 function Receive-AsyncMenuJob {
     <#
     .SYNOPSIS
-        Returns everything a job wrote, without consuming it or showing it.
+        Returns everything a job wrote so far, without consuming it or showing it.
     .DESCRIPTION
-        Uses -Keep so the jobs screen can show the same output more than once.
-        Every stream is redirected into the result, so nothing is written to the
-        console here (receiving a job otherwise replays its Write-Host text on the
-        host, over the menu). Normal output comes back as itself; errors, warnings,
-        verbose and debug messages as their record objects; Write-Host text and
-        Write-Information messages as InformationRecord objects. Streams come back
-        one after another (output, errors, warnings, ...), not interleaved: a job
-        does not record the order between them.
+        Reads the job's records instead of calling Receive-Job: Receive-Job replays
+        a job's Write-Host text and progress bars on the menu's console, where
+        Windows PowerShell 5.1 then leaves the progress bar drawn over the menu.
+
+        With the job's stream log (see JobStreamLog in lib/PSYamlTUI.JobHost.cs)
+        the records come in the order the job wrote them. Without it, they come
+        grouped: messages (Write-Host), output, warnings, verbose, debug, errors.
+        Normal output comes back as itself; errors, warnings, verbose and debug
+        messages as their record objects; Write-Host text and Write-Information
+        messages as InformationRecord objects. Progress records are not returned.
+    .PARAMETER Skip
+        Leave out the first records, to get only what is new since the last call.
+        Only meaningful with a stream log (see Test-AsyncJobOrdered).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [int]$Id
+        [int]$Id,
+
+        [int]$Skip = 0
     )
 
+    $entry = Get-AsyncJobEntry -Id $Id
+    $job = $entry.Job
+    $all = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $entry.PSObject.Properties['StreamLog'] -and $null -ne $entry.StreamLog) {
+        $all.AddRange([object[]]$entry.StreamLog.GetRecords(0))
+    }
+    else {
+        foreach ($stream in @($job.Information, $job.Output, $job.Warning, $job.Verbose, $job.Debug, $job.Error)) {
+            foreach ($item in @(Get-AsyncStreamItem -Collection $stream)) { $all.Add($item) }
+        }
+    }
+    # The error that ended a failed job is not in its error stream.
+    if ([string]$job.State -eq 'Failed' -and $null -ne $job.JobStateInfo.Reason) {
+        $reason = $job.JobStateInfo.Reason
+        $record = $null
+        if ($reason -is [System.Management.Automation.IContainsErrorRecord]) { $record = $reason.ErrorRecord }
+        if ($null -eq $record) { $record = [System.Management.Automation.ErrorRecord]::new($reason, 'JobFailed', 'NotSpecified', $null) }
+        $all.Add($record)
+    }
+    for ($i = [Math]::Max(0, $Skip); $i -lt $all.Count; $i++) { $all[$i] }
+}
+
+function Get-AsyncStreamItem {
+    # The items of a job's stream collection, by index: ReadAll() would remove
+    # them, and enumerating a collection that is still open can wait for more.
+    param([object]$Collection)
+    if ($null -eq $Collection) { return }
+    $count = $Collection.Count
+    for ($i = 0; $i -lt $count; $i++) { $Collection[$i] }
+}
+
+function Get-AsyncJobEntry {
+    # The registry entry of a menu job; throws when there is none.
+    param([int]$Id)
     $entry = (Get-AsyncJobRegistry).ToArray() | Where-Object { $_.Job.Id -eq $Id } | Select-Object -First 1
     if ($null -eq $entry) {
         throw "No menu job with id $Id."
     }
-    # Local to this function: with 'Stop' (from the caller or a profile) the job's
-    # error records would throw here instead of being returned.
-    $ErrorActionPreference = 'Continue'
-    Receive-Job -Job $entry.Job -Keep *>&1
+    return $entry
+}
+
+function Test-AsyncJobOrdered {
+    # True when the job's records come in the order written, so new ones are
+    # always added at the end (Receive-AsyncMenuJob -Skip).
+    param([int]$Id)
+    $entry = Get-AsyncJobEntry -Id $Id
+    return ($null -ne $entry.PSObject.Properties['StreamLog'] -and $null -ne $entry.StreamLog)
+}
+
+function Get-AsyncJobProgressText {
+    <#
+    .SYNOPSIS
+        The job's current progress as one short line, or an empty string.
+    .DESCRIPTION
+        From the latest Write-Progress of an activity that has not completed, for
+        example "Processing safes: safe 12 of 40 35%".
+    #>
+    param([object]$Entry)
+
+    $record = $null
+    if ($null -ne $Entry.PSObject.Properties['StreamLog'] -and $null -ne $Entry.StreamLog) {
+        $record = $Entry.StreamLog.Progress
+    }
+    elseif ($null -ne $Entry.Job -and $null -ne $Entry.Job.PSObject.Properties['Progress'] -and $null -ne $Entry.Job.Progress) {
+        $records = @(Get-AsyncStreamItem -Collection $Entry.Job.Progress)
+        if ($records.Count -gt 0) {
+            $last = $records[$records.Count - 1]
+            if ($last.RecordType -ne [System.Management.Automation.ProgressRecordType]::Completed) { $record = $last }
+        }
+    }
+    if ($null -eq $record) { return '' }
+    $text = [string]$record.Activity
+    if (-not [string]::IsNullOrEmpty($record.StatusDescription)) { $text += ": $($record.StatusDescription)" }
+    if ($record.PercentComplete -ge 0) { $text += " $($record.PercentComplete)%" }
+    return $text.Trim()
 }
 
 function Stop-AsyncMenuJob {

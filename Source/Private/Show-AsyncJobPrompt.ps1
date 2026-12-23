@@ -46,51 +46,39 @@ function Get-AsyncChoiceHotkey {
 function ConvertTo-AsyncOutputLine {
     <#
     .SYNOPSIS
-        A job's records as display lines with colors, grouped as the output view shows them.
+        A job's records as display lines with colors, in the order given.
     .DESCRIPTION
-        A job keeps each stream separately, so the order between streams is lost.
-        Lines come grouped: messages (Write-Host), then output, then warnings and
-        other notes, then errors. Each line is an object with Text and Color
-        (Color empty for the default). Blank separator lines are included between
-        groups only when -Separators is given.
+        Records come from Receive-AsyncMenuJob: in the order the job wrote them
+        when the job has a stream log, else grouped by stream. Each line is an
+        object with Text and Color (Color empty for the default). Warnings, verbose
+        and debug messages get the console's prefixes (WARNING:, VERBOSE:, DEBUG:)
+        and errors start with "Error:". Output objects next to each other are
+        formatted together, so a list of objects shows as one table.
     #>
     [CmdletBinding()]
     param(
-        [object[]]$Records,
-
-        [switch]$Separators
+        [object[]]$Records
     )
 
-    $messages = @($Records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
-    $notes = @($Records | Where-Object {
-            $_ -is [System.Management.Automation.WarningRecord] -or
-            $_ -is [System.Management.Automation.VerboseRecord] -or
-            $_ -is [System.Management.Automation.DebugRecord]
-        })
-    $errors = @($Records | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
-    $outputs = @($Records | Where-Object {
-            $null -ne $_ -and
-            $_ -isnot [System.Management.Automation.InformationRecord] -and
-            $_ -isnot [System.Management.Automation.WarningRecord] -and
-            $_ -isnot [System.Management.Automation.VerboseRecord] -and
-            $_ -isnot [System.Management.Automation.DebugRecord] -and
-            $_ -isnot [System.Management.Automation.ErrorRecord]
-        })
-
     $line = { param($Text, $Color) [PSCustomObject]@{ Text = [string]$Text; Color = $Color } }
-    foreach ($m in $messages) { & $line ([string]$m.MessageData) '' }
-    if ($outputs.Count -gt 0) {
-        if ($Separators -and $messages.Count -gt 0) { & $line '' '' }
-        foreach ($o in (($outputs | Out-String).TrimEnd() -split "`r?`n")) { & $line $o '' }
+    $run = [System.Collections.Generic.List[object]]::new()
+    $flush = {
+        if ($run.Count -gt 0) {
+            foreach ($o in (($run.ToArray() | Out-String).TrimEnd() -split "`r?`n")) { & $line $o '' }
+            $run.Clear()
+        }
     }
-    if ($Separators -and $notes.Count -gt 0) { & $line '' '' }
-    foreach ($n in $notes) {
-        if ($n -is [System.Management.Automation.WarningRecord]) { & $line "WARNING: $($n.Message)" 'Yellow' }
-        elseif ($n -is [System.Management.Automation.VerboseRecord]) { & $line "VERBOSE: $($n.Message)" 'DarkGray' }
-        else { & $line "DEBUG: $($n.Message)" 'DarkGray' }
+    foreach ($r in @($Records)) {
+        if ($null -eq $r) { continue }
+        $base = if ($r -is [psobject]) { $r.PSObject.BaseObject } else { $r }
+        if ($base -is [System.Management.Automation.InformationRecord]) { & $flush; & $line ([string]$base.MessageData) '' }
+        elseif ($base -is [System.Management.Automation.WarningRecord]) { & $flush; & $line "WARNING: $($base.Message)" 'Yellow' }
+        elseif ($base -is [System.Management.Automation.VerboseRecord]) { & $flush; & $line "VERBOSE: $($base.Message)" 'DarkGray' }
+        elseif ($base -is [System.Management.Automation.DebugRecord]) { & $flush; & $line "DEBUG: $($base.Message)" 'DarkGray' }
+        elseif ($base -is [System.Management.Automation.ErrorRecord]) { & $flush; & $line "Error: $base" 'Red' }
+        else { $run.Add($r) }
     }
-    if ($Separators -and $errors.Count -gt 0) { & $line '' '' }
-    foreach ($e in $errors) { & $line "Error: $e" 'Red' }
+    & $flush
 }
 
 function ConvertTo-AsyncPromptValue {

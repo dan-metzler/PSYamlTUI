@@ -230,6 +230,50 @@ menu:
         }
     }
 
+    Context '-JobSession' {
+        BeforeAll {
+            $script:apiModule = Join-Path $TestDrive 'TmfApi\TmfApi.psm1'
+            $null = New-Item -Path (Split-Path $script:apiModule) -ItemType Directory -Force
+            Set-Content -Path $script:apiModule -Encoding UTF8 -Value @'
+function New-TmfSession { param([string]$User) $script:Session = [PSCustomObject]@{ User = $User } }
+function Get-TmfSession { $script:Session }
+function Use-TmfSession { param([Parameter(Mandatory)][object]$Session) $script:Session = $Session }
+Export-ModuleMember -Function *
+'@
+            $script:menu = New-TestMenu "menu:`n  items:`n    - label: E`n      exit: true"
+        }
+        AfterEach {
+            Remove-Module -Name TmfApi -ErrorAction SilentlyContinue
+        }
+
+        It 'finds nothing wrong with a handoff that works' {
+            Import-Module $script:apiModule -Force
+            New-TmfSession -User 'dan'
+            $r = Test-MenuFile -Path $script:menu -JobSession @{ Modules = @('TmfApi'); Export = { Get-TmfSession }; Import = { param($S) Use-TmfSession -Session $S } }
+            $r.Issues | ForEach-Object { "$($_.Severity): $($_.Message)" } | Should -BeNullOrEmpty
+            InModuleScope PSYamlTUI { @(Get-AsyncMenuJob).Count | Should -Be 0 -Because 'the test job is removed' }
+        }
+
+        It 'warns when Export returns nothing, and reports the Import that then fails' {
+            Import-Module $script:apiModule -Force
+            $r = Test-MenuFile -Path $script:menu -JobSession @{ Modules = @('TmfApi'); Export = { Get-TmfSession }; Import = { param($S) Use-TmfSession -Session $S } }
+            ($r.Warnings -join ' ') | Should -Match 'Export returned nothing'
+            ($r.Errors -join ' ') | Should -Match 'did not work in a test background job: Job session import failed.*Export returned nothing'
+        }
+
+        It 'reports <Desc>' -TestCases @(
+            @{ Desc = 'a value Start-Menu would reject'; Value = @{ Export = { 1 } }; Match = 'needs Import' }
+            @{ Desc = 'a module that is not installed'; Value = @{ Modules = 'No.Such.Module.Anywhere' }; Match = "no module named 'No.Such.Module.Anywhere'" }
+            @{ Desc = 'an Export that throws'; Value = @{ Export = { throw 'not signed in' }; Import = { } }; Match = '-JobSession Export failed: not signed in' }
+            @{ Desc = 'an Import that asks a question'; Value = @{ Import = { $null = Read-Host 'Token' } }; Match = 'did not work in a test background job' }
+        ) {
+            param($Value, $Match)
+            $r = Test-MenuFile -Path $script:menu -JobSession $Value
+            $r.IsValid | Should -BeFalse
+            ($r.Errors -join ' ') | Should -Match $Match
+        }
+    }
+
     Context 'The example menus' {
         It 'finds nothing wrong with <Name> when loaded as its launcher does' -TestCases @(
             @{ Name = 'simple'; Launcher = 'Simple-Example.ps1' }

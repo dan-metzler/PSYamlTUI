@@ -16,6 +16,9 @@ function Test-MenuFile {
           - a 'params' key the called script, function or hook does not have
           - an 'async: true' item whose own code reads the console directly
           - -KeyBindings that Start-Menu would reject
+          - with -JobSession: a value Start-Menu would reject, a Modules entry that
+            cannot be found, an Export that fails, or an Import that fails in a
+            test background job
 
         Warnings (worth a look):
           - a key that PSYamlTUI does not know (a typo such as 'asynch' is
@@ -25,8 +28,14 @@ function Test-MenuFile {
           - two items at the same level with the same hotkey (only one can work)
           - an item hotkey that is also a bound key (Q, H, B, J ...), so it does nothing
 
+          - with -JobSession: Export returned nothing, so jobs would get no session
+
         Run it in the same session, after the same Import-Module and dot-sourcing
         as the launcher, so functions and hooks can be found.
+
+        With -JobSession, Export is run once here and its result is passed to Import
+        in one test background job, as when an item starts: this checks the handoff
+        before anyone starts a job. Sign in first, as the launcher does.
     .PARAMETER Path
         Path to the root menu file. Defaults to 'menu.yaml' in the current directory.
     .PARAMETER VarsPath
@@ -39,6 +48,9 @@ function Test-MenuFile {
         hotkeys they hide. Defaults to Start-Menu's defaults.
     .PARAMETER AllowExternalScripts
         Same as on Start-Menu: script paths outside the menu folder are allowed.
+    .PARAMETER JobSession
+        The -JobSession value the launcher passes to Start-Menu. Export runs once
+        here, and Modules and Import run once in a test background job.
     .PARAMETER Quiet
         Return only $true (no errors) or $false.
     .OUTPUTS
@@ -57,6 +69,11 @@ function Test-MenuFile {
         (Test-MenuFile -Path .\menu.yaml).Issues | Format-Table Severity, Item, Message -Wrap
 
         Shows every problem in a table.
+    .EXAMPLE
+        New-PASSession -Credential $cred -BaseURI $pvwa
+        Test-MenuFile -Path .\menu.yaml -JobSession @{ Modules = 'psPAS'; Export = { Get-PASSession }; Import = { param($S) Use-PASSession -Session $S } }
+
+        Also checks that background jobs can get the sign-in session.
     #>
     [CmdletBinding()]
     param(
@@ -73,6 +90,9 @@ function Test-MenuFile {
         [hashtable]$KeyBindings = (Get-DefaultKeyBinding),
 
         [switch]$AllowExternalScripts,
+
+        [Parameter()]
+        [hashtable]$JobSession,
 
         [switch]$Quiet
     )
@@ -229,6 +249,13 @@ function Test-MenuFile {
         }
         catch {
             Write-Verbose "Hotkey check skipped: $($_.Exception.Message)"
+        }
+    }
+
+    # -- -JobSession: the handoff to background jobs ------------------------------
+    if ($null -ne $JobSession) {
+        foreach ($problem in @(Test-JobSessionHandoff -JobSession $JobSession)) {
+            & $addIssue $problem.Severity '' $problem.Message
         }
     }
 

@@ -305,14 +305,16 @@ States are colored so they can be told apart at a glance:
 | Stopped | dark yellow | Stopped with `S` or when quitting |
 | Failed, Completed (errors) | red | Ended with an error, or finished but wrote errors |
 
-The time shown is how long the job has been running (or, while queued, how long it has been waiting).
+The time shown is how long the job has been running (or, while queued, how long it has been waiting). A running job that uses `Write-Progress` shows its latest progress under the list when it is selected, for example `Progress of #12: Processing safes: safe 12 of 40 35%`. Progress bars are not drawn over the menu.
+
+Verbose and debug messages show only when the job writes them, as in the foreground: add `Verbose: true` under `params` to turn on `-Verbose` for an item whose script or function supports it.
 
 At most 5 background jobs run at the same time (the thread job default). Jobs started beyond that show as **Queued** and start on their own as earlier ones finish, so starting many jobs cannot overload the machine.
 
 | Key | Action |
 |---|---|
 | `Up` / `Down` | Select a job |
-| `Enter` | Show the job's output, messages, and errors (so far, if it is still running). For a job waiting for input, ask its question. |
+| `Enter` | Show the job's output, messages, warnings and errors, in the order the job wrote them. While the job runs, new lines are added as they come; any key returns. For a job waiting for input, ask its question. |
 | `S` | Stop the selected job. The menu does not wait: the job shows **Stopping** until it has stopped. A job inside a command that cannot be interrupted (a long web request, for example) stops when that command returns. |
 | `C` | Clear finished jobs from the list |
 | `Esc` / `J` | Back to the menu |
@@ -334,7 +336,7 @@ If the menu ends any other way (Ctrl+C, or an error) while jobs are running, a n
 
 ### Requirements and limits
 
-- **Nothing to install.** PowerShell 7 has thread jobs built in. On Windows PowerShell 5.1, PSYamlTUI uses the ThreadJob module if it is installed, and otherwise loads its own bundled copy (Microsoft.PowerShell.ThreadJob 2.2.0) the first time an async item starts.
+- **Nothing to install.** PowerShell 7 has thread jobs built in. On Windows PowerShell 5.1, PSYamlTUI uses the ThreadJob module if it is installed, and otherwise loads its own bundled copy (Microsoft.PowerShell.ThreadJob 2.2.0) when a menu with async items opens (`Start-Menu -Verbose` says so). Before that, `Get-Command Start-ThreadJob` and `Get-Module -ListAvailable ThreadJob` find nothing; that is expected, not a missing dependency.
 - **Questions** are asked by the menu (see above). With an old ThreadJob module (before 2.0) installed on Windows PowerShell 5.1, jobs cannot pass questions on and a question fails in the job; the bundled copy, or any newer ThreadJob, supports it.
 - **Functions** from modules work as usual: the job imports the module. A function defined only in your session (for example in a hooks file) is copied into the job, but other functions it calls are not. Put such functions in a module or call a script file instead.
 - **Parameter types that cannot be typed at a prompt**, such as a mandatory `[switch]`, `[scriptblock]`, or hashtable, must be set under `params`.
@@ -346,6 +348,7 @@ If the menu ends any other way (Ctrl+C, or an error) while jobs are running, a n
 
 Each job runs separately from the menu, with its own variables, functions, and modules, so a job cannot change the menu or another job's variables. Some things are shared by the whole PowerShell session, though:
 
+- **Modules are loaded again in each job.** Installed modules load on their own when a command is called (`Get-ADUser` loads ActiveDirectory). Modules imported in the menu by path, a specific version imported in the menu, `$PSDefaultParameterValues`, profile settings and session variables are not there: list such modules in `-JobSession` Modules, or set things up in Import (next section).
 - **Sign-ins are not shared on their own.** A sign-in made in the menu's session, by the launcher or a before hook (for example `New-PASSession`, or a token an API module keeps), is not in the job: the job loads fresh copies of modules. Hand it over with `Start-Menu -JobSession` (next section), or sign in inside the script itself.
 - **Environment variables are shared.** A job that sets `$env:NAME` changes it for the menu and every other job too. Avoid changing environment variables in jobs, or use plain variables instead.
 - **Files are shared.** Two jobs (or a job and a foreground item) writing the same file at the same time can clash. Give each job its own output file.
@@ -362,6 +365,8 @@ Many API modules keep their sign-in inside the module: psPAS stores the session 
 New-PASSession -Credential $cred -BaseURI 'https://pvwa.example.com'
 
 Start-Menu -Path .\menu.yaml -JobSession @{
+    # Imported in each job first. A module loaded in the menu comes from the same file (same version).
+    Modules = 'psPAS'
     # Runs in the menu each time a background job starts. What it returns goes to Import.
     Export = { Get-PASSession }
     # Runs inside the job, after the item's own module is loaded and before the item runs.
@@ -369,10 +374,13 @@ Start-Menu -Path .\menu.yaml -JobSession @{
 }
 ```
 
-- **Export** is optional. It runs in the menu at the moment each job starts (after any parameter prompts), so a session that was refreshed after launch is the one the job gets. If it throws, the job is not started and the menu says why.
-- **Import** runs inside every background job before the item, whether the item is a script or a function. It is re-created inside the job from its text, so it cannot use the launcher's variables. Pass what it needs through Export; Export can return several things at once, for example `@{ PAS = Get-PASSession; Token = $apiToken }`.
+- **Modules** is optional: module names or paths to import in each job before Import runs. A module loaded in the menu is imported from the file it was loaded from, so the job gets the same version; an installed module that is not loaded is imported by name. A path can be the `.psd1` or `.psm1` file or the module's folder, also a versioned one (`...\psPAS\7.0.242`). Each entry is checked when the menu starts. If one cannot be imported in a job, the job fails with "Job session module import failed", naming it.
+- **Export** is optional. It runs in the menu at the moment each job starts (after any parameter prompts), so a session that was refreshed after launch is the one the job gets. If it throws, the job is not started and the menu says why. If it returns nothing (nobody signed in) and Import then fails, the error says so.
+- **Import** runs inside every background job before the item, whether the item is a script or a function. It needs Modules or Import, or both. It is re-created inside the job from its text, so it cannot use the launcher's variables. Pass what it needs through Export; Export can return several things at once, for example `@{ PAS = Get-PASSession; Token = $apiToken }`.
 - **If Import fails** (an error, even one that would normally only be written), the job fails with "Job session import failed" and the item does not run.
-- A module that is not on the module path can be loaded in Import: return its path from Export (`(Get-Module MyApi).Path`) and `Import-Module` it before handing over the session. The advanced example launcher does this.
+- A module that is not on the module path: list its path in Modules, or return its path from Export (`(Get-Module MyApi).Path`, the module file, not `ModuleBase`, which is a folder) and `Import-Module` it in Import. The advanced example launcher uses Modules.
+- Import can also set what the job should have from the menu's session, for example `$global:PSDefaultParameterValues['Get-ADUser:Server'] = 'dc01'`.
+- **Check it before starting a job:** `Test-MenuFile -Path .\menu.yaml -JobSession $jobSession` (after signing in, as the launcher does) runs Export once and Modules and Import in one test background job, and reports what fails.
 
 Keep in mind:
 

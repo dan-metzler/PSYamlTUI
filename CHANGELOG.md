@@ -2,6 +2,22 @@
 
 Changes that users of PSYamlTUI will notice, newest first. Versions follow [semantic versioning](https://semver.org/). Releases before 1.6.0 are listed on the [GitHub releases page](https://github.com/dan-metzler/PSYamlTUI/releases).
 
+## 1.10.0
+
+### Added
+
+- **`-JobSession` Modules:** `Modules = 'psPAS'` imports modules in each background job before Import runs. A module loaded in the menu is imported from the same file, so the job gets the same version; a module folder, also a versioned one (`...\psPAS\7.0.242`), works too. Entries are checked when the menu opens.
+- **`Test-MenuFile -JobSession`** tries the handoff without opening the menu: Export runs once, and Modules and Import run in one test background job. Problems that showed only when a job started are found in advance.
+- **Job output in order, updated live.** The output view shows output, messages, warnings, verbose and error lines in the order the job wrote them (before, grouped by kind), and adds new lines while the job runs.
+- **Progress on the jobs screen.** The selected job's latest `Write-Progress` shows under the jobs list, for example `Progress of #12: Processing safes: safe 12 of 40 35%`.
+
+### Fixed
+
+- A job's progress bar could stay drawn over the menu on Windows PowerShell 5.1 after its output was viewed. Job output is now read without replaying it on the console.
+- Jobs that finished but wrote errors now show **Completed (errors)**; the check looked in the wrong place.
+- When Import fails because `Import-Module` was given a module folder, or because Export returned nothing (nobody signed in), the error says so.
+- On Windows PowerShell 5.1, the bundled ThreadJob is loaded when a menu with async items opens, not when the first job starts (`Start-Menu -Verbose` says so), and the docs explain why `Start-ThreadJob` is not found before that.
+
 ## 1.9.1
 
 ### Added

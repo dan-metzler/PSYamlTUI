@@ -204,7 +204,7 @@ The formatter enforces this automatically on save, so you generally do not need 
 | `-StatusData` | hashtable | none | Status bar key/value pairs |
 | `-Timer` | switch | off | Shows elapsed execution time after leaf actions |
 | `-IndexNavigation` | switch | off | Number the items and select by typing the number, for slow or remote terminals ([details](#index-navigation-mode)) |
-| `-JobSession` | hashtable | none | Hands a sign-in session to background (`async`) jobs: `@{ Export = { Get-PASSession }; Import = { param($State) Use-PASSession -Session $State } }` ([details](Docs/menu-yaml-reference.md#sign-ins-and-sessions--jobsession)) |
+| `-JobSession` | hashtable | none | Hands a sign-in session to background (`async`) jobs: `@{ Modules = 'psPAS'; Export = { Get-PASSession }; Import = { param($State) Use-PASSession -Session $State } }` ([details](Docs/menu-yaml-reference.md#sign-ins-and-sessions--jobsession)) |
 | `-AllowExternalScripts` | switch | off | Lets `call` run scripts outside the root menu folder. Only use with menus you trust ([details](Docs/root-jail-security.md#allowing-external-scripts)) |
 
 ---
@@ -237,6 +237,7 @@ Run it after the same `Import-Module` and dot-sourcing as your launcher, so func
 | `-Context` | hashtable | none | Runtime token values, as for `Start-Menu` |
 | `-KeyBindings` | hashtable | defaults | The bindings your launcher uses, to check them and the hotkeys they hide |
 | `-AllowExternalScripts` | switch | off | Allow script paths outside the menu folder, as for `Start-Menu` |
+| `-JobSession` | hashtable | none | The launcher's `-JobSession`: runs Export here and Modules and Import in one test background job, to check the handoff before anyone starts a job |
 | `-Quiet` | switch | off | Return only `$true` (no errors) or `$false` |
 
 ---

@@ -6,6 +6,9 @@
 // waits, and the menu, on its own thread, sees the question in Pending, asks the
 // user, and passes the answer back with Answer().
 //
+// JobStreamLog keeps what a job writes to all its streams in the order it was
+// written (a job keeps each stream separately), and the job's current progress.
+//
 // Written for the C# 5 compiler that Add-Type uses in Windows PowerShell 5.1.
 
 using System;
@@ -278,7 +281,7 @@ namespace PSYamlTUI
     {
         // Raised when this file changes in a way the module depends on, so an
         // older compiled copy in the same session can be detected.
-        public const int Revision = 1;
+        public const int Revision = 2;
 
         private readonly Guid id = Guid.NewGuid();
         private readonly JobHostUserInterface ui = new JobHostUserInterface();
@@ -304,5 +307,110 @@ namespace PSYamlTUI
         }
         public override void NotifyBeginApplication() { }
         public override void NotifyEndApplication() { }
+    }
+
+    // Records everything a job writes, in order, as it is written. A job keeps
+    // output, errors, warnings, verbose, debug and information records in separate
+    // collections, so the order between them is otherwise lost. Progress records are
+    // not kept: only the latest one of each activity that has not completed.
+    // DataAdded is raised on the job's thread, right after the record is added;
+    // readers on the menu's thread take the same lock.
+    public sealed class JobStreamLog
+    {
+        private readonly object gate = new object();
+        private readonly List<object> records = new List<object>();
+        private readonly List<ProgressRecord> progress = new List<ProgressRecord>();
+        // Index of the first record of each stream that the events add (earlier ones
+        // were taken when the log was attached); -1 until then.
+        private readonly int[] firstNew = new int[] { -1, -1, -1, -1, -1, -1, -1 };
+
+        private const int OutputStream = 0, ErrorStream = 1, WarningStream = 2, VerboseStream = 3,
+            DebugStream = 4, InformationStream = 5, ProgressStream = 6;
+
+        private JobStreamLog() { }
+
+        // Attaches a log to a job. Records the job already wrote are taken first,
+        // grouped (messages, output, warnings/verbose/debug, errors), as their order
+        // is not known.
+        public static JobStreamLog Attach(Job job)
+        {
+            if (job == null) { throw new ArgumentNullException("job"); }
+            JobStreamLog log = new JobStreamLog();
+            job.Output.DataAdded += delegate(object s, DataAddedEventArgs e) { log.Added(OutputStream, ((PSDataCollection<PSObject>)s), e.Index); };
+            job.Error.DataAdded += delegate(object s, DataAddedEventArgs e) { log.Added(ErrorStream, ((PSDataCollection<ErrorRecord>)s), e.Index); };
+            job.Warning.DataAdded += delegate(object s, DataAddedEventArgs e) { log.Added(WarningStream, ((PSDataCollection<WarningRecord>)s), e.Index); };
+            job.Verbose.DataAdded += delegate(object s, DataAddedEventArgs e) { log.Added(VerboseStream, ((PSDataCollection<VerboseRecord>)s), e.Index); };
+            job.Debug.DataAdded += delegate(object s, DataAddedEventArgs e) { log.Added(DebugStream, ((PSDataCollection<DebugRecord>)s), e.Index); };
+            job.Information.DataAdded += delegate(object s, DataAddedEventArgs e) { log.Added(InformationStream, ((PSDataCollection<InformationRecord>)s), e.Index); };
+            job.Progress.DataAdded += delegate(object s, DataAddedEventArgs e) { log.Added(ProgressStream, ((PSDataCollection<ProgressRecord>)s), e.Index); };
+            lock (log.gate)
+            {
+                log.TakeExisting(InformationStream, job.Information);
+                log.TakeExisting(OutputStream, job.Output);
+                log.TakeExisting(WarningStream, job.Warning);
+                log.TakeExisting(VerboseStream, job.Verbose);
+                log.TakeExisting(DebugStream, job.Debug);
+                log.TakeExisting(ErrorStream, job.Error);
+                log.TakeExisting(ProgressStream, job.Progress);
+            }
+            return log;
+        }
+
+        private void TakeExisting<T>(int stream, PSDataCollection<T> collection)
+        {
+            int count = collection.Count;
+            for (int i = 0; i < count; i++) { Keep(stream, collection[i]); }
+            firstNew[stream] = count;
+        }
+
+        private void Added<T>(int stream, PSDataCollection<T> collection, int index)
+        {
+            lock (gate)
+            {
+                // Before Attach took the existing records (it gets this one too), or
+                // already taken by it.
+                if (firstNew[stream] < 0 || index < firstNew[stream]) { return; }
+                Keep(stream, collection[index]);
+            }
+        }
+
+        private void Keep(int stream, object record)
+        {
+            if (stream != ProgressStream)
+            {
+                records.Add(record);
+                return;
+            }
+            ProgressRecord p = record as ProgressRecord;
+            if (p == null) { return; }
+            for (int i = progress.Count - 1; i >= 0; i--)
+            {
+                if (progress[i].ActivityId == p.ActivityId) { progress.RemoveAt(i); }
+            }
+            if (p.RecordType != ProgressRecordType.Completed) { progress.Add(p); }
+        }
+
+        // How many records have been kept so far.
+        public int Count
+        {
+            get { lock (gate) { return records.Count; } }
+        }
+
+        // The records kept so far, in the order they were written, from index start on.
+        public object[] GetRecords(int start)
+        {
+            lock (gate)
+            {
+                if (start < 0) { start = 0; }
+                if (start >= records.Count) { return new object[0]; }
+                return records.GetRange(start, records.Count - start).ToArray();
+            }
+        }
+
+        // The most recently updated activity that has not completed, or null.
+        public ProgressRecord Progress
+        {
+            get { lock (gate) { return progress.Count == 0 ? null : progress[progress.Count - 1]; } }
+        }
     }
 }

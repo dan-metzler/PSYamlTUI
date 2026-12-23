@@ -186,6 +186,80 @@ Write-Error 'soft error'
             ($errors | ForEach-Object { $_.ToString() }) -join ' ' | Should -Match 'failed on purpose'
         }
 
+        It 'returns records in the order the job wrote them, across streams' {
+            Set-Content -Path (Join-Path $script:Root 'scripts\Ordered.ps1') -Encoding UTF8 -Value @'
+'out1'
+Write-Verbose 'verbose1' -Verbose
+Write-Host 'host1'
+Write-Warning 'warn1'
+'out2'
+Write-Error 'err1'
+$DebugPreference = 'Continue'; Write-Debug 'debug1'
+'out3'
+'@
+            $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Ordered.ps1') -RootDir $script:Root
+            Wait-TestJob $entry
+            Test-AsyncJobOrdered -Id $entry.Job.Id | Should -BeTrue
+            $text = @(Receive-AsyncMenuJob -Id $entry.Job.Id | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.InformationRecord]) { [string]$_.MessageData }
+                    elseif ($_.PSObject.Properties['Message'] -and $_ -isnot [string]) { [string]$_.Message }
+                    else { [string]$_ }
+                })
+            $text -join ',' | Should -Be 'out1,verbose1,host1,warn1,out2,err1,debug1,out3'
+            # -Skip returns only what comes after.
+            @(Receive-AsyncMenuJob -Id $entry.Job.Id -Skip 6).Count | Should -Be 2
+        }
+
+        It 'does not use Receive-Job, so a job''s progress bars and host text are not replayed on the menu' {
+            Set-Content -Path (Join-Path $script:Root 'scripts\Progress.ps1') -Encoding UTF8 -Value @'
+Write-Progress -Activity 'Processing safes' -Status 'safe 12 of 40' -PercentComplete 35
+'done'
+'@
+            $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Progress.ps1') -RootDir $script:Root
+            Wait-TestJob $entry
+            Mock Receive-Job {}
+            Receive-AsyncMenuJob -Id $entry.Job.Id | Should -Be 'done'
+            Should -Invoke Receive-Job -Times 0
+        }
+
+        It 'reports the progress of a running job, and none once the activity completes' {
+            Set-Content -Path (Join-Path $script:Root 'scripts\Progressing.ps1') -Encoding UTF8 -Value @'
+Write-Progress -Activity 'Processing safes' -Status 'safe 12 of 40' -PercentComplete 35
+while (-not (Test-Path -LiteralPath $env:PSYAMLTUI_TEST_GO)) { Start-Sleep -Milliseconds 50 }
+Write-Progress -Activity 'Processing safes' -Completed
+while (Test-Path -LiteralPath $env:PSYAMLTUI_TEST_GO) { Start-Sleep -Milliseconds 50 }
+'@
+            $go = Join-Path $TestDrive 'go.flag'
+            $env:PSYAMLTUI_TEST_GO = $go
+            try {
+                $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Progressing.ps1') -RootDir $script:Root
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $info = $null
+                while ($sw.Elapsed.TotalSeconds -lt 20) {
+                    $info = Get-AsyncMenuJob | Where-Object Id -eq $entry.Job.Id
+                    if ($info.Progress) { break }
+                    Start-Sleep -Milliseconds 50
+                }
+                $info.Progress | Should -Be 'Processing safes: safe 12 of 40 35%'
+                Set-Content -Path $go -Value 'x'
+                $sw.Restart()
+                while ($sw.Elapsed.TotalSeconds -lt 20 -and (Get-AsyncMenuJob | Where-Object Id -eq $entry.Job.Id).Progress) { Start-Sleep -Milliseconds 50 }
+                (Get-AsyncMenuJob | Where-Object Id -eq $entry.Job.Id).Progress | Should -BeNullOrEmpty
+                Remove-Item -LiteralPath $go
+                Wait-TestJob $entry
+            }
+            finally {
+                Remove-Item -LiteralPath $go -ErrorAction SilentlyContinue
+                Remove-Item Env:\PSYAMLTUI_TEST_GO -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'marks a finished job that wrote errors' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Mixed.ps1') -RootDir $script:Root
+            Wait-TestJob $entry
+            (Get-AsyncMenuJob | Where-Object Id -eq $entry.Job.Id).HasErrors | Should -BeTrue
+        }
+
         It 'can receive the same output more than once' {
             $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Get-Greeting.ps1') -RootDir $script:Root -Splat @{ Name = 'Ann' }
             Wait-TestJob $entry
@@ -378,11 +452,102 @@ Write-Error 'soft error'
             $out | Should -Not -Contain 'call ran'
         }
 
+        It 'imports the -JobSession Modules in the job before Import runs' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Use-Api.ps1') -RootDir $script:Root `
+                -SessionModules @($script:ApiModule) -SessionImport { param($State) Use-TestApiSession -Session $State }.ToString() -SessionState (Get-TestApiSession)
+            Wait-TestJob $entry
+            Receive-AsyncMenuJob -Id $entry.Job.Id | Should -Be 'data for dan with tok-dan'
+        }
+
+        It 'fails the job naming the module when a -JobSession module cannot be imported' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Get-Date') -RootDir $script:Root -SessionModules @('No.Such.Module.Anywhere')
+            $null = Wait-Job -Job $entry.Job -Timeout 30
+            $entry.Job.State | Should -Be 'Failed'
+            (Receive-AsyncMenuJob -Id $entry.Job.Id | ForEach-Object { "$_" }) -join ' ' | Should -Match "Job session module import failed \(Start-Menu -JobSession Modules, 'No.Such.Module.Anywhere'\)"
+        }
+
+        It 'explains an Import that imports a module folder instead of its file' {
+            $versioned = Join-Path $TestDrive 'Versioned\1.2.3'
+            $null = New-Item -Path $versioned -ItemType Directory -Force
+            Set-Content -Path (Join-Path $versioned 'Versioned.psd1') -Value "@{ ModuleVersion = '1.2.3' }"
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Get-Date') -RootDir $script:Root `
+                -SessionImport { param($State) Import-Module $State }.ToString() -SessionState $versioned
+            $null = Wait-Job -Job $entry.Job -Timeout 30
+            (Receive-AsyncMenuJob -Id $entry.Job.Id | ForEach-Object { "$_" }) -join ' ' | Should -Match 'not its folder'
+        }
+
+        It 'says Export returned nothing when Import then fails' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Get-Date') -RootDir $script:Root `
+                -SessionImport { param($State) Use-TestApiSession -Session $State }.ToString() -SessionState $null -SessionExportEmpty
+            $null = Wait-Job -Job $entry.Job -Timeout 30
+            (Receive-AsyncMenuJob -Id $entry.Job.Id | ForEach-Object { "$_" }) -join ' ' | Should -Match 'Export returned nothing in the menu.*signed in'
+        }
+
         It 'does not pass Import''s own output to the call''s output' {
             $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Write-Output') -RootDir $script:Root -Splat @{ InputObject = 'only this' } `
                 -SessionImport { 'import chatter' }.ToString()
             Wait-TestJob $entry
             Receive-AsyncMenuJob -Id $entry.Job.Id | Should -Be 'only this'
+        }
+    }
+
+    Context '-JobSession Modules' {
+        BeforeAll {
+            $script:Versioned = Join-Path $TestDrive 'Mods\Versioned\1.2.3'
+            $null = New-Item -Path $script:Versioned -ItemType Directory -Force
+            Set-Content -Path (Join-Path $script:Versioned 'Versioned.psd1') -Value "@{ ModuleVersion = '1.2.3' }"
+            $script:Plain = Join-Path $TestDrive 'Mods\Plain'
+            $null = New-Item -Path $script:Plain -ItemType Directory -Force
+            Set-Content -Path (Join-Path $script:Plain 'Plain.psm1') -Value 'function Get-Plain { 1 }'
+        }
+
+        It 'accepts Modules alone, and Modules with Import' {
+            { Assert-JobSession -JobSession @{ Modules = @('psPAS') } } | Should -Not -Throw
+            { Assert-JobSession -JobSession @{ Modules = 'psPAS'; Import = { } } } | Should -Not -Throw
+        }
+
+        It 'rejects <Desc>' -TestCases @(
+            @{ Desc = 'neither Modules nor Import'; Value = @{ }; Message = '*needs Import*or Modules*' }
+            @{ Desc = 'Export without Import'; Value = @{ Modules = 'x'; Export = { 1 } }; Message = '*Export needs Import*' }
+            @{ Desc = 'a Modules entry that is not a string'; Value = @{ Modules = @(1) }; Message = '*Modules must be module names or paths*' }
+            @{ Desc = 'an unknown key'; Value = @{ Module = 'x'; Import = { } }; Message = "*unknown key 'Module'*" }
+        ) {
+            param($Value, $Message)
+            { Assert-JobSession -JobSession $Value } | Should -Throw -ExpectedMessage $Message
+        }
+
+        It 'resolves a versioned module folder to its manifest' {
+            Resolve-JobSessionModule -Modules @($script:Versioned) | Should -Be (Join-Path $script:Versioned 'Versioned.psd1')
+        }
+
+        It 'resolves a module folder to its module file, and keeps a file path' {
+            Resolve-JobSessionModule -Modules @($script:Plain) | Should -Be (Join-Path $script:Plain 'Plain.psm1')
+            Resolve-JobSessionModule -Modules @((Join-Path $script:Plain 'Plain.psm1')) | Should -Be (Join-Path $script:Plain 'Plain.psm1')
+        }
+
+        It 'resolves a loaded module to the file it was loaded from, so the job gets the same version' {
+            Import-Module -Name $script:ApiModule -Force
+            try { Resolve-JobSessionModule -Modules @('TestApi') | Should -Be $script:ApiModule }
+            finally { Remove-Module -Name TestApi -ErrorAction SilentlyContinue }
+        }
+
+        It 'keeps the name of an installed module that is not loaded' {
+            $saved = $env:PSModulePath
+            try {
+                $env:PSModulePath = (Join-Path $TestDrive 'Mods') + [System.IO.Path]::PathSeparator + $saved
+                Resolve-JobSessionModule -Modules @('Plain') | Should -Be 'Plain'
+            }
+            finally { $env:PSModulePath = $saved }
+        }
+
+        It 'says what is wrong with <Desc>' -TestCases @(
+            @{ Desc = 'an unknown name'; Value = 'No.Such.Module.Anywhere'; Message = "*no module named 'No.Such.Module.Anywhere' is loaded or installed*" }
+            @{ Desc = 'a missing path'; Value = 'C:\nope\Missing.psd1'; Message = '*was not found*' }
+            @{ Desc = 'a folder without a module file'; Value = 'FOLDER'; Message = '*has no module file named*' }
+        ) {
+            param($Value, $Message)
+            if ($Value -eq 'FOLDER') { $Value = (New-Item -Path (Join-Path $TestDrive 'Mods\Empty') -ItemType Directory -Force).FullName }
+            { Resolve-JobSessionModule -Modules @($Value) } | Should -Throw -ExpectedMessage $Message
         }
     }
 

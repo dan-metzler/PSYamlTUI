@@ -493,13 +493,18 @@ InModuleScope PSYamlTUI {
         }
 
         Describe 'Show-AsyncJobOutput' {
-            It 'shows messages, output, warnings and errors' {
+            BeforeEach {
+                Mock Test-AsyncJobOrdered { $true }
+                Mock Start-Sleep {}
+            }
+
+            It 'shows messages, output, warnings and errors in the order given' {
                 Mock Get-AsyncMenuJob { New-JobInfo -Id 4 -Label 'Mixed' -State 'Completed' }
                 Mock Receive-AsyncMenuJob {
-                    'the output'
-                    [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('it broke'), 'Id', 'NotSpecified', $null)
-                    [System.Management.Automation.WarningRecord]::new('careful')
                     [System.Management.Automation.InformationRecord]::new('host text', 'src')
+                    'the output'
+                    [System.Management.Automation.WarningRecord]::new('careful')
+                    [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('it broke'), 'Id', 'NotSpecified', $null)
                 }
                 $script:shown = [System.Collections.Generic.List[string]]::new()
                 Mock Write-Host { $script:shown.Add([string]$Object) }
@@ -511,7 +516,54 @@ InModuleScope PSYamlTUI {
                 $text | Should -Match 'WARNING: careful'
                 $text | Should -Match 'Error: it broke'
                 $text.IndexOf('host text') | Should -BeLessThan $text.IndexOf('the output')
-                $text.IndexOf('the output') | Should -BeLessThan $text.IndexOf('Error: it broke')
+                $text.IndexOf('the output') | Should -BeLessThan $text.IndexOf('WARNING: careful')
+                $text.IndexOf('WARNING: careful') | Should -BeLessThan $text.IndexOf('Error: it broke')
+            }
+
+            It 'adds new lines while the job runs, and says when it finished' {
+                $script:polls = 0
+                Mock Get-AsyncMenuJob {
+                    $script:polls++
+                    $state = if ($script:polls -ge 4) { 'Completed' } else { 'Running' }
+                    New-JobInfo -Id 6 -Label 'Live' -State $state
+                }
+                $script:all = @('line one')
+                Mock Receive-AsyncMenuJob {
+                    if ($script:polls -ge 3) { $script:all = @('line one', 'line two') }
+                    $script:all[$Skip..($script:all.Count - 1)] | Where-Object { $Skip -lt $script:all.Count }
+                }
+                $script:shown = [System.Collections.Generic.List[string]]::new()
+                Mock Write-Host { $script:shown.Add([string]$Object) }
+                Set-KeyQueue @()
+                Mock Read-ConsoleKey { if ($NonBlocking) { return $null } [System.ConsoleKeyInfo]::new('x', 'X', $false, $false, $false) }
+                Show-AsyncJobOutput -Id 6 -Theme $script:theme -Chars $script:chars -RefreshMs 0
+                @($script:shown | Where-Object { $_ -eq 'line one' }).Count | Should -Be 1 -Because 'lines already shown are not repeated'
+                @($script:shown | Where-Object { $_ -eq 'line two' }).Count | Should -Be 1
+                ($script:shown -join "`n") | Should -Match 'Job finished: Completed'
+                ($script:shown -join "`n") | Should -Match 'New output is added as the job writes it'
+            }
+
+            It 'returns at once when a key is pressed while the job runs' {
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 7 -Label 'Long' -State 'Running' }
+                Mock Receive-AsyncMenuJob { 'so far' }
+                Set-KeyQueue @((New-CharKey 'x'))
+                Show-AsyncJobOutput -Id 7 -Theme $script:theme -Chars $script:chars -RefreshMs 0
+                Should -Invoke Write-Host -Times 0 -ParameterFilter { $Object -like '*Job finished*' }
+            }
+
+            It 'draws everything again when new lines arrive for a job without a stream log' {
+                Mock Test-AsyncJobOrdered { $false }
+                $script:polls = 0
+                Mock Get-AsyncMenuJob {
+                    $script:polls++
+                    $state = if ($script:polls -ge 3) { 'Completed' } else { 'Running' }
+                    New-JobInfo -Id 8 -Label 'Grouped' -State $state
+                }
+                Mock Receive-AsyncMenuJob { if ($script:polls -ge 2) { 'a'; 'b' } else { 'a' } }
+                Mock Clear-ConsoleSafe {}
+                Mock Read-ConsoleKey { if ($NonBlocking) { return $null } [System.ConsoleKeyInfo]::new('x', 'X', $false, $false, $false) }
+                Show-AsyncJobOutput -Id 8 -Theme $script:theme -Chars $script:chars -RefreshMs 0
+                Should -Invoke Clear-ConsoleSafe -Times 2 -Exactly
             }
 
             It 'says when a finished job wrote nothing' {
@@ -564,7 +616,7 @@ InModuleScope PSYamlTUI {
 
             It 'rejects <Desc>' -TestCases @(
                 @{ Desc = 'a missing Import'; Value = @{ Export = { 1 } }; Message = '*needs Import*' }
-                @{ Desc = 'an Import that is not a scriptblock'; Value = @{ Import = 'Use-PASSession' }; Message = '*needs Import*' }
+                @{ Desc = 'an Import that is not a scriptblock'; Value = @{ Import = 'Use-PASSession' }; Message = '*Import must be a scriptblock*' }
                 @{ Desc = 'an Export that is not a scriptblock'; Value = @{ Export = 'Get-PASSession'; Import = { } }; Message = '*Export must be a scriptblock*' }
                 @{ Desc = 'an unknown key'; Value = @{ Import = { }; Setup = { } }; Message = "*unknown key 'Setup'*" }
             ) {
@@ -681,6 +733,20 @@ menu:
                 Get-AsyncListTop -Count $Count -Selected $Selected -Rows $Rows -Top $Top | Should -Be $Expected
             }
 
+            It 'shows the selected job''s progress on its own labeled line, not in the row' {
+                Mock Get-AsyncMenuJob {
+                    $a = New-JobInfo -Id 1 -Label 'Counter' -State 'Running'
+                    $a | Add-Member -NotePropertyName Progress -NotePropertyValue 'Counting: tick 17 of 20 80%'
+                    $a
+                }
+                $script:shown = [System.Collections.Generic.List[string]]::new()
+                Mock Write-Host { $script:shown.Add([string]$Object) }
+                Set-KeyQueue @((New-Key -Key Escape))
+                Show-AsyncJobScreen -Theme $script:theme -Chars $script:chars -KeyBindings $script:bindings
+                $script:shown | Should -Contain '  Progress of #1: Counting: tick 17 of 20 80%'
+                @($script:shown | Where-Object { $_ -like '*Counting*' }).Count | Should -Be 1
+            }
+
             It 'shows only the jobs that fit, and follows the selection' {
                 Mock Get-AsyncWindowHeight { 15 }
                 Mock Get-AsyncMenuJob { 1..30 | ForEach-Object { New-JobInfo -Id $_ -Label "Job $_" -State 'Completed' } }
@@ -694,7 +760,7 @@ menu:
                 $first = $script:frames[0] -join "`n"
                 $first | Should -Match '#30 '
                 $first | Should -Not -Match '#20 '
-                $first | Should -Match '24 more below'
+                $first | Should -Match '25 more below'
 
                 $last = $script:frames[-1] -join "`n"
                 $last | Should -Match "> #18 "

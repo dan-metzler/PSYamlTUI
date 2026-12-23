@@ -47,13 +47,18 @@ function Start-Menu {
         ('async: true') job. A background job starts with fresh copies of modules, so
         a session made in the menu's PowerShell session (New-PASSession, a token kept
         by an API module, ...) is not there unless it is handed over. A hashtable:
+          Modules Optional module names or paths to import in each job before
+                  Import runs. A module loaded in the menu is imported from the same
+                  file, so the job gets the same version. Checked when the menu starts.
           Export  Optional scriptblock, run in the menu each time a job starts. What
                   it returns is passed to Import.
-          Import  Scriptblock run inside the job, after the call's own module is
-                  loaded and before the call, given Export's result as its first
-                  argument. It is re-created inside the job from its text, so it
-                  cannot use the launcher's variables: pass what it needs via Export.
-        If Import fails, the job fails with a message saying so.
+          Import  Scriptblock run inside the job, after the call's own module and
+                  Modules are loaded and before the call, given Export's result as
+                  its first argument. It is re-created inside the job from its text,
+                  so it cannot use the launcher's variables: pass what it needs via
+                  Export.
+        Modules or Import is needed. If a module or Import fails, the job fails with
+        a message saying so. Test-MenuFile -JobSession tries the handoff in advance.
     .EXAMPLE
         Start-Menu -Path 'C:\MyApp\menu.yaml' -VarsPath 'C:\MyApp\vars.yaml'
     .EXAMPLE
@@ -66,6 +71,7 @@ function Start-Menu {
     .EXAMPLE
         New-PASSession -Credential $cred -BaseURI https://pvwa.example.com
         Start-Menu -Path .\menu.yaml -JobSession @{
+            Modules = 'psPAS'
             Export = { Get-PASSession }
             Import = { param($State) Use-PASSession -Session $State }
         }
@@ -145,6 +151,10 @@ function Start-Menu {
 
     # -- Validate and keep the job session handoff (used by async items) --------
     Assert-JobSession -JobSession $JobSession
+    # A module name or path that cannot work is reported now, not when a job starts.
+    if ($null -ne $JobSession -and $JobSession.ContainsKey('Modules')) {
+        $null = Resolve-JobSessionModule -Modules @($JobSession['Modules'])
+    }
     $script:YamlTUI_JobSession = $JobSession
 
     # Build the dispatch table once per Start-Menu session. Show-MenuFrame
@@ -235,6 +245,16 @@ function Start-Menu {
         $script:YamlTUI_KeyDispatchSource = $KeyBindings
     }
     $script:YamlTUI_JobsLeftRunning = 0
+    # Load thread jobs now (on Windows PowerShell 5.1 without an installed ThreadJob
+    # module, the bundled copy), so Start-ThreadJob is there before the first job.
+    if (Test-MenuHasAsync -Items @($menuData.Items)) {
+        try { Assert-ThreadJobAvailable }
+        catch {
+            $message = "PSYamlTUI: $($_.Exception.Message)"
+            Write-Warning $message
+            $setupWarnings.Add($message)
+        }
+    }
 
     # Bound keys win over item hotkeys, so say so rather than leave a dead hotkey.
     foreach ($conflict in @(Get-HotkeyBindingConflict -Items @($menuData.Items) -Bindings $KeyBindings)) {

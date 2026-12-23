@@ -487,7 +487,7 @@ Remove-Thing
             It 'compiles the job host once and reports it usable' {
                 Initialize-AsyncJobHost | Should -BeTrue
                 Initialize-AsyncJobHost | Should -BeTrue
-                [PSYamlTUI.JobHost]::Revision | Should -Be 1
+                [PSYamlTUI.JobHost]::Revision | Should -Be 2
             }
         }
     }

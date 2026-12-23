@@ -163,9 +163,15 @@ BACKGROUND ITEMS (ASYNC: TRUE)
     - Sign-ins kept inside a module (for example psPAS New-PASSession) are not in the job unless the launcher hands them over:
 
         Start-Menu -Path .\menu.yaml -JobSession @{
+            Modules = 'psPAS'                                          # imported in each job (same version as the menu's)
             Export = { Get-PASSession }                                # runs in the menu when a job starts
             Import = { param($State) Use-PASSession -Session $State }  # runs in the job before the item
         }
+
+    - Modules takes names or paths (.psd1/.psm1 or the module folder). Without it, Import must import modules itself, by name or by the module file path ((Get-Module X).Path), never ModuleBase.
+    - Check the handoff without opening the menu: Test-MenuFile -Path .\menu.yaml -JobSession $jobSession (sign in first).
+    - Not shared with jobs: modules imported by path, a pinned module version, $PSDefaultParameterValues, profile and session variables. Installed modules autoload. Set the rest up in Import.
+    - The jobs screen shows output in the order written and adds new lines while a job runs; the selected job's Write-Progress shows as a line under the jobs list (no progress bar). For verbose output, set Verbose: true under params.
 
     At most 5 jobs run at once; more are queued.
 
@@ -184,13 +190,13 @@ START-MENU PARAMETERS
     | -Timer | switch | Shows how long each item ran |
     | -IndexNavigation | switch | Number the items; select by typing the number |
     | -AllowExternalScripts | switch | Allow script paths outside the menu folder. Only for trusted menus |
-    | -JobSession | hashtable | @{ Export = {...}; Import = { param($State) ... } } for async items |
+    | -JobSession | hashtable | @{ Modules = '...'; Export = {...}; Import = { param($State) ... } } for async items |
 
 TEST-MENUFILE
 
-        Test-MenuFile [[-Path] <string>] [-VarsPath <string>] [-Context <hashtable>] [-KeyBindings <hashtable>] [-AllowExternalScripts] [-Quiet]
+        Test-MenuFile [[-Path] <string>] [-VarsPath <string>] [-Context <hashtable>] [-KeyBindings <hashtable>] [-AllowExternalScripts] [-JobSession <hashtable>] [-Quiet]
 
-    Returns Path, IsValid, ItemCount, Errors, Warnings and Issues (objects with Severity, Item, Message). -Quiet returns $true or $false. Pass the same -VarsPath, -Context and -KeyBindings as the launcher.
+    Returns Path, IsValid, ItemCount, Errors, Warnings and Issues (objects with Severity, Item, Message). -Quiet returns $true or $false. Pass the same -VarsPath, -Context, -KeyBindings and -JobSession as the launcher. With -JobSession it runs Export once and Modules and Import in one test background job.
 
     | Errors | Warnings |
     |---|---|
