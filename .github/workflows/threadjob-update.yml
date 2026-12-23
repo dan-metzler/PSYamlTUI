@@ -1,0 +1,52 @@
+name: Check bundled ThreadJob version
+
+# PSYamlTUI bundles Microsoft.PowerShell.ThreadJob in Source/lib for Windows
+# PowerShell 5.1. The bundled copy never updates itself, so once a week this
+# compares it with the PowerShell Gallery and opens an issue when a newer
+# version is out. To update: delete Source/lib/Microsoft.PowerShell.ThreadJob,
+# set $threadJobVersion in Install-Requirements.ps1, and run that script.
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'   # Mondays 09:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: windows-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Compare bundled and published versions
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $manifest = 'Source/lib/Microsoft.PowerShell.ThreadJob/Microsoft.PowerShell.ThreadJob.psd1'
+          $bundled = [version](Import-PowerShellDataFile -Path $manifest).ModuleVersion
+          $latest = [version](Find-Module -Name Microsoft.PowerShell.ThreadJob -Repository PSGallery).Version
+          "Bundled: $bundled  Latest on the PowerShell Gallery: $latest"
+          if ($latest -le $bundled) { 'Bundled copy is up to date.'; return }
+
+          $title = "Bundled ThreadJob $bundled is out of date: $latest is available"
+          $open = gh issue list --state open --search "in:title Bundled ThreadJob" --json title | ConvertFrom-Json
+          if ($open | Where-Object { $_.title -eq $title }) { 'An issue for this version is already open.'; return }
+
+          $body = @"
+          Microsoft.PowerShell.ThreadJob **$latest** is on the PowerShell Gallery; PSYamlTUI bundles **$bundled** (used on Windows PowerShell 5.1 when ThreadJob is not installed).
+
+          To update:
+          1. Read the release notes: https://www.powershellgallery.com/packages/Microsoft.PowerShell.ThreadJob/$latest
+          2. Delete ``Source/lib/Microsoft.PowerShell.ThreadJob``.
+          3. Set ```$threadJobVersion = '$latest'`` in ``Install-Requirements.ps1`` and run it.
+          4. Update the version in the test 'ships a complete bundled copy' (Tests/Unit/Start-AsyncMenuAction.Tests.ps1) and the docs that name 2.2.0.
+          5. Run the tests on PowerShell 7 and 5.1.
+          "@
+          gh issue create --title $title --body $body
