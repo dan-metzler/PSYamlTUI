@@ -1,6 +1,6 @@
 # Background (async) items: each one collects its parameters in the menu, then
 # runs as a thread job. Press J to open the jobs screen.
-# Windows PowerShell 5.1 needs: Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser
+# Works on Windows PowerShell 5.1 too: the module bundles ThreadJob.
 items:
   - label: 'Slow count (20 seconds)'
     description: 'Runs in the background; press J to watch it'
@@ -61,3 +61,17 @@ items:
     hotkey: 'E'
     async: true
     call: './scripts/Invoke-ExampleFailure.ps1'
+
+  - label: 'Asks "Are you sure?" (refuses to start)'
+    description: 'ConfirmImpact High: a job cannot ask, so the menu refuses and explains why'
+    hotkey: 'C'
+    async: true
+    call: './scripts/Clear-ExampleCache.ps1'
+
+  - label: 'Same command with Confirm: false'
+    description: 'Confirm: false in params means it does not ask, so it can run in the background'
+    hotkey: 'N'
+    async: true
+    call: './scripts/Clear-ExampleCache.ps1'
+    params:
+      Confirm: false

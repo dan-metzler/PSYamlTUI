@@ -1,0 +1,3 @@
+# Bundled third-party module: keep its files byte-for-byte, so its signed
+# manifest stays valid on every platform.
+Source/lib/Microsoft.PowerShell.ThreadJob/** -text

@@ -558,6 +558,50 @@ function Build-KeyDispatch {
     return @{ ByEnum = $byEnum; ByChar = $byChar }
 }
 
+function Get-HotkeyBindingConflict {
+    <#
+    .SYNOPSIS
+        Lists items whose hotkey is also a bound navigation key.
+    .DESCRIPTION
+        Bound keys are checked before item hotkeys, so an item whose hotkey is,
+        say, Q (Quit) or J (Jobs) can never be reached by it. Walks the whole menu
+        tree (imports included) and returns one object per such item.
+    #>
+    [CmdletBinding()]
+    param(
+        [object[]]$Items,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Bindings
+    )
+
+    $dispatch = Build-KeyDispatch -Bindings $Bindings
+    $stack = [System.Collections.Generic.Stack[object]]::new()
+    foreach ($item in @($Items)) { if ($null -ne $item) { $stack.Push($item) } }
+    while ($stack.Count -gt 0) {
+        $item = $stack.Pop()
+        if ($null -ne $item.Children) {
+            foreach ($child in @($item.Children)) { if ($null -ne $child) { $stack.Push($child) } }
+        }
+        $hotkey = [string]$item.Hotkey
+        if ($hotkey.Length -ne 1) { continue }
+
+        $ch = [char]::ToUpperInvariant($hotkey[0])
+        $action = $dispatch.ByChar[$ch]
+        if ($null -eq $action) {
+            # A letter or digit bound as a ConsoleKey (e.g. [ConsoleKey]::Q) has the
+            # same number as its upper-case character.
+            $asKey = [int]$ch
+            if ([Enum]::IsDefined([System.ConsoleKey], $asKey)) {
+                $action = $dispatch.ByEnum[[System.ConsoleKey]$asKey]
+            }
+        }
+        if ($null -ne $action) {
+            [PSCustomObject]@{ Label = $item.Label; Hotkey = [string]$ch; Action = $action }
+        }
+    }
+}
+
 function Get-FooterText {
     # Builds the footer hint line from the key bindings hashtable.
     # Takes the first binding per action and formats it as a bracketed key name.

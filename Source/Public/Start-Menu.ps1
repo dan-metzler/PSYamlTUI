@@ -203,13 +203,25 @@ function Start-Menu {
     # -- Background jobs ('async: true' items) ---------------------------------
     # The Jobs key (default J) opens the jobs screen. It is bound only when the menu
     # has async items, so menus without them keep J free for item hotkeys.
-    $withJobs = Add-AsyncJobsBinding -KeyBindings $KeyBindings -Items @($menuData.Items)
+    # Setup warnings are written now and repeated after the menu closes: the
+    # menu clears the screen (scrollback included) as soon as it starts.
+    $setupWarnings = [System.Collections.Generic.List[string]]::new()
+    $jobsWarning = $null
+    $withJobs = Add-AsyncJobsBinding -KeyBindings $KeyBindings -Items @($menuData.Items) -WarningVariable jobsWarning
+    foreach ($w in @($jobsWarning)) { if ($null -ne $w) { $setupWarnings.Add([string]$w.Message) } }
     if (-not [object]::ReferenceEquals($withJobs, $KeyBindings)) {
         $KeyBindings = $withJobs
         $script:YamlTUI_KeyDispatch       = Build-KeyDispatch -Bindings $KeyBindings
         $script:YamlTUI_KeyDispatchSource = $KeyBindings
     }
     $script:YamlTUI_JobsLeftRunning = 0
+
+    # Bound keys win over item hotkeys, so say so rather than leave a dead hotkey.
+    foreach ($conflict in @(Get-HotkeyBindingConflict -Items @($menuData.Items) -Bindings $KeyBindings)) {
+        $message = "PSYamlTUI: item '{0}' has hotkey '{1}', but {1} is bound to {2}, so the hotkey does nothing. Choose another hotkey, or move {2} to another key with -KeyBindings." -f $conflict.Label, $conflict.Hotkey, $conflict.Action
+        Write-Warning $message
+        $setupWarnings.Add($message)
+    }
 
     # -- Hide cursor for the duration of the menu interaction ------------------
     # Saved so it can be restored exactly as it was, even on early exit or error.
@@ -219,6 +231,7 @@ function Start-Menu {
     try { $cursorWasVisible = [Console]::CursorVisible } catch {}
     try { [Console]::CursorVisible = $false } catch {}
 
+    $closedNormally = $false
     try {
         # -- Start the interactive loop -----------------------------------------
         Show-MenuFrame -MenuData $menuData `
@@ -234,18 +247,26 @@ function Start-Menu {
             -AllowExternalScripts:$AllowExternalScripts `
             -IsRoot
 
+        $closedNormally = $true
+
         # Clear screen on clean exit
         [Console]::Clear()
-
-        if ($script:YamlTUI_JobsLeftRunning -gt 0) {
-            Write-Host "PSYamlTUI: $($script:YamlTUI_JobsLeftRunning) background job(s) from the menu are still running in this PowerShell session." -ForegroundColor Yellow
-            Write-Host "See them with Get-Job, and their output with Receive-Job. Closing this session stops them." -ForegroundColor Yellow
-        }
     }
     finally {
         # Always restore cursor -- user typed input will re-enable it anyway,
         # but restoring explicitly keeps the terminal clean for any follow-up commands.
         try { [Console]::CursorVisible = $cursorWasVisible } catch {}
+
+        # Also runs when the menu is ended by Ctrl+C or an error, so jobs still
+        # running are never left without a word.
+        $notice = [System.Collections.Generic.List[string]]::new()
+        $runningCount = if ($closedNormally) { $script:YamlTUI_JobsLeftRunning } else { @(Get-AsyncMenuJob -Running).Count }
+        if ($runningCount -gt 0) {
+            $notice.Add("PSYamlTUI: $runningCount background job(s) from the menu are still running in this PowerShell session.")
+            $notice.Add('See them with Get-Job, and their output with Receive-Job. Closing this session stops them.')
+        }
+        foreach ($w in $setupWarnings) { $notice.Add("WARNING: $w") }
+        if ($notice.Count -gt 0) { Write-MenuExitNotice -Lines $notice.ToArray() }
     }
 }
 

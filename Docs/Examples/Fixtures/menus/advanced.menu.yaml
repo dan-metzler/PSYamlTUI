@@ -31,5 +31,5 @@ menu:
       import: './advanced.async.menu.yaml'
 
     - label: 'Exit'
-      hotkey: 'X'
+      # No hotkey: the launcher binds X to Quit, which does the same.
       exit: true

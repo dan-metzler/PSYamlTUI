@@ -409,6 +409,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 
 This project is licensed under the [MIT License](LICENSE).
 
+It bundles two MIT-licensed components in `lib/`: [YamlDotNet](https://github.com/aaubry/YamlDotNet) for reading YAML, and Microsoft's [ThreadJob](https://github.com/PowerShell/ThreadJob) module, which background (`async`) items use on Windows PowerShell 5.1 (PowerShell 7 has it built in). ThreadJob's license and notices are in `lib/Microsoft.PowerShell.ThreadJob/`.
+
 ---
 
 ## Author

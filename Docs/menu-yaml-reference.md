@@ -274,9 +274,24 @@ With `async: true` the call runs in the background and the menu is ready again s
 2. Every parameter the call needs is collected first, in the menu. Values from `params` are checked the same way PowerShell checks them when it runs the call, with the same error messages, so a wrong value is reported now instead of failing in the background. Anything mandatory that `params` does not supply is asked for; passwords are masked. **Ctrl+C or Esc at a prompt cancels**: nothing starts, and you are back in the menu.
 3. The call starts as a background thread job.
 
+A command that would ask **"Are you sure?"** before acting (one with `ConfirmImpact = 'High'`, such as `Clear-RecycleBin`, or any command given `Confirm: true`) is refused at step 2 with a message, because a background job cannot ask and the action would silently not happen. Add `Confirm: false` under `params` to run it without asking, or remove `async: true` to run it in the foreground, where it asks as usual.
+
 ### Jobs screen
 
-Press **J** in the menu to open the jobs screen. It lists the jobs started from the menu, newest first, with their state and run time, and refreshes while any are running.
+Press **J** in the menu to open the jobs screen. It lists the jobs started from the menu, newest first, with their state and run time, and refreshes while any are running. When there are more jobs than fit in the window, the list scrolls with the selection and shows how many more are above or below.
+
+States are colored so they can be told apart at a glance:
+
+| State | Color | Meaning |
+|---|---|---|
+| Queued | gray | Waiting for a free slot (see below) |
+| Running | yellow | Running now |
+| Stopping | dark yellow | Asked to stop; stops as soon as the current command lets it |
+| Completed | green | Finished |
+| Stopped | dark yellow | Stopped with `S` or when quitting |
+| Failed, Completed (errors) | red | Ended with an error, or finished but wrote errors |
+
+The time shown is how long the job has been running (or, while queued, how long it has been waiting).
 
 At most 5 background jobs run at the same time (the thread job default). Jobs started beyond that show as **Queued** and start on their own as earlier ones finish, so starting many jobs cannot overload the machine.
 
@@ -284,11 +299,13 @@ At most 5 background jobs run at the same time (the thread job default). Jobs st
 |---|---|
 | `Up` / `Down` | Select a job |
 | `Enter` | Show the job's output, messages, and errors (so far, if it is still running) |
-| `S` | Stop the selected job |
+| `S` | Stop the selected job. The menu does not wait: the job shows **Stopping** until it has stopped. A job inside a command that cannot be interrupted (a long web request, for example) stops when that command returns. |
 | `C` | Clear finished jobs from the list |
 | `Esc` / `J` | Back to the menu |
 
 The J key is only bound when the menu has async items, so menus without them keep J free for item hotkeys. To use another key, add `Jobs` to `-KeyBindings`, for example `Jobs = 'K'`.
+
+Bound keys (J for Jobs, Q for Quit, H for Home, B for Back, and any you set with `-KeyBindings`) are checked before item hotkeys. If an item's `hotkey` is one of them, `Start-Menu` warns, naming the item, and repeats the warning after the menu closes; change the hotkey or move the action to another key.
 
 ### Quitting with jobs still running
 
@@ -299,10 +316,12 @@ Quitting (the Quit key or an `exit` item) while jobs are running asks what to do
 - **Leave** them running and quit. They keep running in the same PowerShell session; use `Get-Job` and `Receive-Job` to see them. Closing that session stops them.
 - **Esc** goes back to the menu.
 
+If the menu ends any other way (Ctrl+C, or an error) while jobs are running, a note after it closes says how many are still running and where to find them.
+
 ### Requirements and limits
 
-- **PowerShell 7** has thread jobs built in. **Windows PowerShell 5.1** needs the ThreadJob module: `Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser`. Without it, selecting an async item says so and nothing runs.
-- **The job cannot ask for anything.** Once it starts it has no console, so `Read-Host` or a prompt inside the script fails. Collect what it needs through its parameters instead.
+- **Nothing to install.** PowerShell 7 has thread jobs built in. On Windows PowerShell 5.1, PSYamlTUI uses the ThreadJob module if it is installed, and otherwise loads its own bundled copy (Microsoft.PowerShell.ThreadJob 2.2.0) the first time an async item starts.
+- **The job cannot ask for anything.** Once it starts it has no console, so `Read-Host`, `pause`, `Get-Credential`, a confirmation prompt inside the script, or `Remove-Item` on a folder that still has files in it (without `-Recurse`) fails there, and the job shows as **Completed (errors)**. These cannot be detected before the job starts. Collect what the script needs through its parameters, and pass `-Confirm:$false` or `-Recurse` inside the script where it would otherwise ask.
 - **Functions** from modules work as usual: the job imports the module. A function defined only in your session (for example in a hooks file) is copied into the job, but other functions it calls are not. Put such functions in a module or call a script file instead.
 - **Parameter types that cannot be typed at a prompt**, such as a mandatory `[switch]`, `[scriptblock]`, or hashtable, must be set under `params`.
 - **Dynamic parameters** (parameters a command adds depending on other values, such as `-File` for a disk path in `Get-ChildItem`) come from the values under `params`, exactly as in PowerShell. A value typed at a prompt does not add more.

@@ -1,9 +1,3 @@
-BeforeDiscovery {
-    # Windows PowerShell 5.1 needs Microsoft.PowerShell.ThreadJob installed; without
-    # it only the 'not available' message can be tested.
-    $script:NoThreadJob = $null -eq (Get-Command -Name 'Start-ThreadJob' -ErrorAction SilentlyContinue)
-}
-
 BeforeAll {
     . (Join-Path $PSScriptRoot "..\..\Source\Private\Get-RequiredParams.ps1")
     . (Join-Path $PSScriptRoot "..\..\Source\Private\Start-AsyncMenuAction.ps1")
@@ -21,6 +15,11 @@ throw "script failed on purpose"
 '@
     Set-Content -Path (Join-Path $script:Root 'scripts\Slow.ps1') -Encoding UTF8 -Value @'
 Start-Sleep -Seconds 30
+'@
+    Set-Content -Path (Join-Path $script:Root 'scripts\Block.ps1') -Encoding UTF8 -Value @'
+# A .NET wait cannot be interrupted: Stop-Job would wait for it to return.
+[System.Threading.Thread]::Sleep(3000)
+'done'
 '@
     Set-Content -Path (Join-Path $TestDrive 'Outside.ps1') -Encoding UTF8 -Value '"outside ran"'
 
@@ -54,14 +53,83 @@ Describe 'Start-AsyncMenuAction' {
     }
 
     Context 'ThreadJob availability' {
-        It 'throws with install instructions when Start-ThreadJob is missing' {
+        It 'uses Start-ThreadJob as it is when the session has it, without loading the bundled copy' {
+            Assert-ThreadJobAvailable    # first call may load the bundled copy (5.1 without ThreadJob)
+            Mock Import-Module {}
+            Assert-ThreadJobAvailable
+            Should -Invoke Import-Module -Times 0
+        }
+
+        It 'loads the bundled copy when Start-ThreadJob is missing' {
+            $script:lookups = 0
+            Mock Get-Command { $script:lookups++; if ($script:lookups -eq 1) { $null } else { [PSCustomObject]@{ Name = 'Start-ThreadJob' } } } -ParameterFilter { $Name -eq 'Start-ThreadJob' }
+            Mock Import-Module {}
+            { Assert-ThreadJobAvailable } | Should -Not -Throw
+            Should -Invoke Import-Module -Times 1 -ParameterFilter { $Name -like '*lib*Microsoft.PowerShell.ThreadJob*Microsoft.PowerShell.ThreadJob.psd1' }
+        }
+
+        It 'explains, with install instructions, when the bundled copy cannot be loaded' {
             Mock Get-Command { $null } -ParameterFilter { $Name -eq 'Start-ThreadJob' }
+            Mock Import-Module { throw 'blocked by policy' }
             { Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Get-Greeting.ps1') -RootDir $script:Root -Splat @{ Name = 'x' } } |
-            Should -Throw -ExpectedMessage '*Install-Module Microsoft.PowerShell.ThreadJob*'
+            Should -Throw -ExpectedMessage '*could not be loaded: blocked by policy*Install-Module Microsoft.PowerShell.ThreadJob*'
+        }
+
+        It 'explains when the bundled copy is missing' {
+            Mock Get-Command { $null } -ParameterFilter { $Name -eq 'Start-ThreadJob' }
+            Mock Get-BundledThreadJobPath { $null }
+            { Assert-ThreadJobAvailable } | Should -Throw -ExpectedMessage '*bundled copy is missing*Install-Module*'
+        }
+
+        It 'ships a complete bundled copy (version 2.2.0, license and notices)' {
+            $manifest = Get-BundledThreadJobPath
+            $manifest | Should -Not -BeNullOrEmpty
+            $dir = Split-Path -Parent $manifest
+            (Import-PowerShellDataFile -Path $manifest).ModuleVersion | Should -Be '2.2.0'
+            foreach ($file in 'Microsoft.PowerShell.ThreadJob.dll', 'LICENSE', 'ThirdPartyNotices.txt') {
+                Join-Path $dir $file | Should -Exist
+            }
+        }
+
+        It 'keeps the bundled files exactly as Microsoft signed them' -Skip:($null -eq (Get-Command -Name 'Get-AuthenticodeSignature' -ErrorAction SilentlyContinue)) {
+            $dir = Split-Path -Parent (Get-BundledThreadJobPath)
+            foreach ($file in 'Microsoft.PowerShell.ThreadJob.dll', 'Microsoft.PowerShell.ThreadJob.psd1') {
+                (Get-AuthenticodeSignature -FilePath (Join-Path $dir $file)).Status | Should -Be 'Valid' -Because "$file must not be changed (line endings included)"
+            }
+        }
+
+        It 'runs a job in a Windows PowerShell 5.1 session that has no ThreadJob installed' -Skip:($PSVersionTable.PSEdition -ne 'Desktop') {
+            $modulePath = (Resolve-Path (Join-Path $PSScriptRoot '..\..\Source\PSYamlTUI.psd1')).Path
+            $probe = Join-Path $TestDrive 'bundled-probe.ps1'
+            Set-Content -Path $probe -Encoding UTF8 -Value @"
+if (Get-Command -Name 'Start-ThreadJob' -ErrorAction SilentlyContinue) { 'ALREADY-INSTALLED'; return }
+Import-Module -Name '$modulePath'
+& (Get-Module PSYamlTUI) {
+    `$node = [PSCustomObject]@{ NodeType = 'FUNCTION'; Label = 'probe'; Call = 'Get-Date' }
+    `$entry = Start-AsyncMenuAction -Node `$node -RootDir `$env:TEMP -Splat @{ Year = 2001; Month = 2; Day = 3 }
+    `$null = Wait-Job -Job `$entry.Job -Timeout 30
+    'FROM ' + (Get-Command -Name 'Start-ThreadJob').Module.ModuleBase
+    'YEAR ' + (Receive-AsyncMenuJob -Id `$entry.Job.Id | Where-Object { `$_ -is [datetime] }).Year
+}
+"@
+            # Only the system module folder: no ThreadJob the user may have installed.
+            $saved = $env:PSModulePath
+            try {
+                $env:PSModulePath = Join-Path $PSHOME 'Modules'
+                $out = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe 2>&1 | ForEach-Object { "$_" })
+            }
+            finally { $env:PSModulePath = $saved }
+
+            if ($out -contains 'ALREADY-INSTALLED') {
+                Set-ItResult -Skipped -Because 'ThreadJob is installed system-wide on this machine'
+                return
+            }
+            ($out -join "`n") | Should -Match 'FROM .*\\lib\\Microsoft\.PowerShell\.ThreadJob'
+            $out | Should -Contain 'YEAR 2001'
         }
     }
 
-    Context 'SCRIPT nodes' -Skip:$script:NoThreadJob {
+    Context 'SCRIPT nodes' {
         It 'runs a script in the background with the splat and returns its output' {
             $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Get-Greeting.ps1') -RootDir $script:Root -Splat @{ Name = 'Ann'; Loud = $true }
             Wait-TestJob $entry
@@ -139,7 +207,7 @@ Write-Error 'soft error'
         }
     }
 
-    Context 'FUNCTION nodes' -Skip:$script:NoThreadJob {
+    Context 'FUNCTION nodes' {
         It 're-creates a session-only function in the job and passes a SecureString intact' {
             $secret = ConvertTo-SecureString -String 'ab' -AsPlainText -Force
             $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Get-AsyncTestSecret') -RootDir $script:Root -Splat @{ Secret = $secret; Times = 2 }
@@ -159,7 +227,22 @@ Write-Error 'soft error'
         }
     }
 
-    Context 'Job registry' -Skip:$script:NoThreadJob {
+    Context 'Job registry' {
+        It 'asks a job to stop without waiting, and shows Stopping until it has' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Block.ps1') -RootDir $script:Root
+            $deadline = [datetime]::Now.AddSeconds(10)
+            while ([string]$entry.Job.State -ne 'Running' -and [datetime]::Now -lt $deadline) { Start-Sleep -Milliseconds 50 }
+            Start-Sleep -Milliseconds 300
+
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            Stop-AsyncMenuJob -Id $entry.Job.Id
+            $timer.Elapsed.TotalMilliseconds | Should -BeLessThan 1000 -Because 'stopping must not freeze the menu'
+            (Get-AsyncMenuJob | Where-Object Id -eq $entry.Job.Id).State | Should -BeIn @('Stopping', 'Stopped')
+
+            $null = Wait-Job -Job $entry.Job -Timeout 15
+            (Get-AsyncMenuJob | Where-Object Id -eq $entry.Job.Id).State | Should -Be 'Stopped'
+        }
+
         It 'shows jobs waiting for a free slot as Queued, and counts them as running' {
             $entries = 1..7 | ForEach-Object {
                 Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Start-Sleep') -RootDir $script:Root -Splat @{ Seconds = 20 }
@@ -231,7 +314,7 @@ Write-Error 'soft error'
         }
     }
 
-    Context 'End to end with Get-RequiredParams' -Skip:$script:NoThreadJob {
+    Context 'End to end with Get-RequiredParams' {
         It 'collects a missing mandatory param, converts YAML values, then runs in the background' {
             Mock Write-Host {}
             Mock Invoke-UIPrompt { @{ Name = 'Bea' } }

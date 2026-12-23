@@ -14,9 +14,63 @@ function Write-AsyncLine {
     Write-Host @hostArgs
 }
 
+function Write-MenuExitNotice {
+    # Yellow lines printed as the menu closes. Writes to the console directly:
+    # after Ctrl+C the pipeline is stopping and Write-Host would be refused.
+    param([string[]]$Lines)
+    $previous = $null
+    try { $previous = [Console]::ForegroundColor; [Console]::ForegroundColor = [ConsoleColor]::Yellow } catch {}
+    try {
+        foreach ($line in $Lines) { [Console]::WriteLine($line) }
+    }
+    finally {
+        if ($null -ne $previous) { try { [Console]::ForegroundColor = $previous } catch {} }
+    }
+}
+
 function Format-AsyncElapsed {
     param([timespan]$Elapsed)
     return ('{0:00}:{1:00}:{2:00}' -f [Math]::Floor($Elapsed.TotalHours), $Elapsed.Minutes, $Elapsed.Seconds)
+}
+
+function Get-AsyncWindowHeight {
+    # Console rows, or 25 where the host cannot say (redirected output, some hosts).
+    $height = 0
+    try { $height = [Console]::WindowHeight } catch {}
+    if ($height -le 0) { $height = 25 }
+    return $height
+}
+
+function Get-AsyncStateColor {
+    # Color for a job state on the jobs screen.
+    param([string]$State)
+    switch ($State) {
+        'Queued' { return 'DarkGray' }
+        'Running' { return 'Yellow' }
+        'Stopping' { return 'DarkYellow' }
+        'Completed' { return 'Green' }
+        'Stopped' { return 'DarkYellow' }
+        'Failed' { return 'Red' }
+        'Completed (errors)' { return 'Red' }
+    }
+    return ''
+}
+
+function Get-AsyncListTop {
+    <#
+    .SYNOPSIS
+        First row to show so the selected row stays inside a window of Rows rows.
+    #>
+    param(
+        [int]$Count,
+        [int]$Selected,
+        [int]$Rows,
+        [int]$Top
+    )
+    if ($Rows -lt 1 -or $Count -le $Rows) { return 0 }
+    if ($Selected -lt $Top) { $Top = $Selected }
+    if ($Selected -ge $Top + $Rows) { $Top = $Selected - $Rows + 1 }
+    return [Math]::Max(0, [Math]::Min($Top, $Count - $Rows))
 }
 
 function Get-AsyncKeyLabel {
@@ -93,7 +147,7 @@ function Invoke-AsyncMenuSelection {
         call needs is collected here, in the foreground, by Get-RequiredParams --
         prompting for anything the YAML did not supply -- because the job has no
         console. Ctrl+C or Esc at a prompt cancels and returns to the menu at once.
-        Any other problem (a bad value, a missing script, no ThreadJob module) is
+        Any other problem (a bad value, a missing script, thread jobs unavailable) is
         shown before anything starts.
     .OUTPUTS
         The new job's registry entry, or $null when nothing was started.
@@ -135,6 +189,8 @@ function Invoke-AsyncMenuSelection {
         if ($null -ne $Node.Params) {
             foreach ($k in $Node.Params.Keys) { $preSupplied[[string]$k] = $Node.Params[$k] }
         }
+        $command = if ($null -ne $resolved.Command) { $resolved.Command } else { Get-Command -Name $resolved.Target -ErrorAction Stop }
+        Assert-AsyncNoConfirmPrompt -Command $command -Values $preSupplied
         $splat = Get-RequiredParams -Name $resolved.Target -PreSupplied $preSupplied
         $entry = Start-AsyncMenuAction -Node $Node -RootDir $RootDir -Splat $splat -AllowExternalScripts:$AllowExternalScripts
     }
@@ -277,6 +333,7 @@ function Show-AsyncJobScreen {
     $backKey = Get-AsyncKeyLabel -Bindings $KeyBindings -Action 'Back' -Default 'Esc'
 
     $selected = 0
+    $top = 0
     $redraw = $true
     $lastDraw = [datetime]::MinValue
     $lastStates = ''
@@ -301,16 +358,30 @@ function Show-AsyncJobScreen {
             if ($jobs.Count -eq 0) {
                 Write-AsyncLine -Text '  No background jobs yet.' -Color $Theme.ItemDescription
             }
-            for ($i = 0; $i -lt $jobs.Count; $i++) {
+            # Show only the rows that fit (header 4 lines, footer 2, a spare line),
+            # following the selection, so the header never scrolls away.
+            $fit = [Math]::Max(3, (Get-AsyncWindowHeight) - 7)
+            $rows = if ($jobs.Count -gt $fit) { [Math]::Max(1, $fit - 2) } else { $jobs.Count }
+            $top = Get-AsyncListTop -Count $jobs.Count -Selected $selected -Rows $rows -Top $top
+            $last = [Math]::Min($jobs.Count, $top + $rows) - 1
+            if ($jobs.Count -gt $rows) {
+                $above = if ($top -gt 0) { "  ... $top more above" } else { '' }
+                Write-AsyncLine -Text $above -Color $Theme.ItemDescription
+            }
+            for ($i = $top; $i -le $last; $i++) {
                 $j = $jobs[$i]
                 $marker = if ($i -eq $selected) { $Chars.Selected } else { ' ' }
                 $label = if ($j.Label.Length -gt 40) { $j.Label.Substring(0, 37) + '...' } else { $j.Label }
                 $state = if ($j.HasErrors -and -not $j.IsRunning -and $j.State -eq 'Completed') { 'Completed (errors)' } else { $j.State }
-                $line = ' {0} #{1,-4} {2,-40}  {3,-18} {4}' -f $marker, $j.Id, $label, $state, (Format-AsyncElapsed -Elapsed $j.Elapsed)
-                $color = if ($i -eq $selected) { $Theme.ItemSelected }
-                elseif ($state -in @('Failed', 'Completed (errors)')) { 'Red' }
-                else { $Theme.ItemDefault }
-                Write-AsyncLine -Text $line -Color $color
+                $rowColor = if ($i -eq $selected) { $Theme.ItemSelected } else { $Theme.ItemDefault }
+                Write-AsyncLine -Text (' {0} #{1,-4} {2,-40}  ' -f $marker, $j.Id, $label) -Color $rowColor -NoNewline
+                Write-AsyncLine -Text ('{0,-18}' -f $state) -Color (Get-AsyncStateColor -State $state) -NoNewline
+                Write-AsyncLine -Text (' ' + (Format-AsyncElapsed -Elapsed $j.Elapsed)) -Color $rowColor
+            }
+            if ($jobs.Count -gt $rows) {
+                $below = $jobs.Count - 1 - $last
+                $belowText = if ($below -gt 0) { "  ... $below more below" } else { '' }
+                Write-AsyncLine -Text $belowText -Color $Theme.ItemDescription
             }
             Write-Host ''
             Write-AsyncLine -Text "  [Up/Dn] Select  [$selectKey] Output  [S] Stop  [C] Clear finished  [$backKey] Back" -Color $Theme.FooterText
@@ -387,8 +458,12 @@ function Confirm-AsyncMenuQuit {
         Write-BorderedText -Title 'Quit' -Text "$($running.Count) background job(s) still running" `
             -TextColor $Theme.Title -BorderColor $Theme.Border -Chars $Chars
         Write-Host ''
-        foreach ($j in $running) {
+        $fit = [Math]::Max(1, (Get-AsyncWindowHeight) - 12)
+        foreach ($j in @($running | Select-Object -First $fit)) {
             Write-AsyncLine -Text ('  #{0,-4} {1}' -f $j.Id, $j.Label) -Color $Theme.ItemDefault
+        }
+        if ($running.Count -gt $fit) {
+            Write-AsyncLine -Text "  ... and $($running.Count - $fit) more" -Color $Theme.ItemDescription
         }
         Write-Host ''
         Write-AsyncLine -Text '  [W] Wait for them to finish, then quit' -Color $Theme.ItemDefault
@@ -409,8 +484,14 @@ function Confirm-AsyncMenuQuit {
                         Write-BorderedText -Title 'Quit' -Text "Waiting for $($still.Count) background job(s) to finish..." `
                             -TextColor $Theme.Title -BorderColor $Theme.Border -Chars $Chars
                         Write-Host ''
-                        foreach ($j in $still) {
-                            Write-AsyncLine -Text ('  #{0,-4} {1,-40} {2}' -f $j.Id, $j.Label, (Format-AsyncElapsed -Elapsed $j.Elapsed)) -Color $Theme.ItemDefault
+                        $fit = [Math]::Max(1, (Get-AsyncWindowHeight) - 8)
+                        foreach ($j in @($still | Select-Object -First $fit)) {
+                            Write-AsyncLine -Text ('  #{0,-4} {1,-40} ' -f $j.Id, $j.Label) -Color $Theme.ItemDefault -NoNewline
+                            Write-AsyncLine -Text ('{0,-10}' -f $j.State) -Color (Get-AsyncStateColor -State $j.State) -NoNewline
+                            Write-AsyncLine -Text (' ' + (Format-AsyncElapsed -Elapsed $j.Elapsed)) -Color $Theme.ItemDefault
+                        }
+                        if ($still.Count -gt $fit) {
+                            Write-AsyncLine -Text "  ... and $($still.Count - $fit) more" -Color $Theme.ItemDescription
                         }
                         Write-Host ''
                         Write-AsyncLine -Text '  [Esc] Stop waiting' -Color $Theme.FooterText

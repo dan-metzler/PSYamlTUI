@@ -20,7 +20,7 @@ AfterAll {
 InModuleScope PSYamlTUI {
     # Windows PowerShell 5.1 needs Microsoft.PowerShell.ThreadJob installed. (Checked
     # inline: InModuleScope does not see the test file's own variables.)
-    Describe 'Async menu items, end to end' -Skip:($null -eq (Get-Command -Name 'Start-ThreadJob' -ErrorAction SilentlyContinue)) {
+    Describe 'Async menu items, end to end' {
 
         BeforeAll {
             function global:Invoke-AsyncIntegrationTarget {

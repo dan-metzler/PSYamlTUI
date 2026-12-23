@@ -128,7 +128,28 @@ InModuleScope PSYamlTUI {
         Describe 'Invoke-AsyncMenuSelection' {
             BeforeEach {
                 Mock Assert-ThreadJobAvailable {}
-                Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = 'Invoke-SlowThing'; Command = $null } }
+                Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = 'Invoke-SlowThing'; Command = (Get-Command -Name 'Get-Date') } }
+            }
+
+            It 'refuses, before prompting or starting, a command that would ask Are you sure' {
+                function global:Remove-AsyncTestThing { [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param([string]$Name) }
+                try {
+                    Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = 'Remove-AsyncTestThing'; Command = (Get-Command -Name 'Remove-AsyncTestThing') } }
+                    Mock Get-RequiredParams {}
+                    Mock Start-AsyncMenuAction {}
+                    Set-KeyQueue @((New-CharKey 'x'))
+
+                    $entry = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive `
+                        -Theme $script:theme -Chars $script:chars -TermProfile $script:termProfile
+
+                    $entry | Should -BeNullOrEmpty
+                    Should -Invoke Get-RequiredParams -Times 0
+                    Should -Invoke Start-AsyncMenuAction -Times 0
+                    Should -Invoke Write-Host -ParameterFilter { $Object -like "*Not started:*asks for confirmation*Confirm: false*" }
+                }
+                finally {
+                    Remove-Item -Path Function:\Remove-AsyncTestThing -ErrorAction SilentlyContinue
+                }
             }
 
             It 'collects parameters from the YAML values, then starts the job' {
@@ -339,6 +360,193 @@ InModuleScope PSYamlTUI {
                 Set-KeyQueue @((New-CharKey 'x'))
                 Show-AsyncJobOutput -Id 5 -Theme $script:theme -Chars $script:chars
                 Should -Invoke Write-Host -ParameterFilter { $Object -like '*(no output)*' }
+            }
+        }
+
+        Describe 'Assert-AsyncNoConfirmPrompt' {
+            BeforeAll {
+                function global:Remove-AsyncHigh { [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param() }
+                function global:Set-AsyncMedium { [CmdletBinding(SupportsShouldProcess)] param() }
+                function global:Get-AsyncPlain { [CmdletBinding()] param() }
+            }
+            AfterAll {
+                Remove-Item -Path Function:\Remove-AsyncHigh, Function:\Set-AsyncMedium, Function:\Get-AsyncPlain -ErrorAction SilentlyContinue
+            }
+
+            It '<Name> with <Desc>: refused=<Refused>' -TestCases @(
+                @{ Name = 'Remove-AsyncHigh'; Values = @{}; Desc = 'no values'; Refused = $true }
+                @{ Name = 'Remove-AsyncHigh'; Values = @{ Confirm = 'false' }; Desc = 'Confirm false from YAML'; Refused = $false }
+                @{ Name = 'Remove-AsyncHigh'; Values = @{ cf = $false }; Desc = 'the cf alias'; Refused = $false }
+                @{ Name = 'Remove-AsyncHigh'; Values = @{ WhatIf = 'true' }; Desc = 'WhatIf'; Refused = $false }
+                @{ Name = 'Set-AsyncMedium'; Values = @{}; Desc = 'no values'; Refused = $false }
+                @{ Name = 'Set-AsyncMedium'; Values = @{ Confirm = 'true' }; Desc = 'Confirm true'; Refused = $true }
+                @{ Name = 'Get-AsyncPlain'; Values = @{ Confirm = 'true' }; Desc = 'no ShouldProcess'; Refused = $false }
+                @{ Name = 'Stop-Process'; Values = @{}; Desc = 'a Medium cmdlet'; Refused = $false }
+                @{ Name = 'Get-Date'; Values = @{}; Desc = 'a plain cmdlet'; Refused = $false }
+            ) {
+                param($Name, $Values, $Refused)
+                $check = { Assert-AsyncNoConfirmPrompt -Command (Get-Command -Name $Name) -Values $Values }
+                if ($Refused) { $check | Should -Throw -ExpectedMessage '*asks for confirmation*' }
+                else { $check | Should -Not -Throw }
+            }
+
+            It 'goes by the job''s defaults, not this session''s ConfirmPreference' {
+                $saved = $global:ConfirmPreference
+                try {
+                    $global:ConfirmPreference = 'None'
+                    { Assert-AsyncNoConfirmPrompt -Command (Get-Command Remove-AsyncHigh) } | Should -Throw
+                }
+                finally { $global:ConfirmPreference = $saved }
+            }
+
+            It 'checks a script''s own CmdletBinding' {
+                $path = Join-Path $TestDrive 'High.ps1'
+                Set-Content -Path $path -Value "[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param()"
+                { Assert-AsyncNoConfirmPrompt -Command (Get-Command -Name $path) } | Should -Throw
+            }
+        }
+
+        Describe 'Get-HotkeyBindingConflict' {
+            It 'finds an item hotkey that a bound key hides, at any depth' {
+                $b = $script:bindings.Clone()
+                $b['Jobs'] = 'J'
+                $tree = @(
+                    [PSCustomObject]@{ Label = 'Top'; Hotkey = 'a'; Children = $null }
+                    [PSCustomObject]@{ Label = 'Branch'; Hotkey = $null; Children = @(
+                            [PSCustomObject]@{ Label = 'Deep'; Hotkey = 'j'; Children = $null }
+                        )
+                    }
+                )
+                $found = @(Get-HotkeyBindingConflict -Items $tree -Bindings $b)
+                $found.Count | Should -Be 1
+                $found[0].Label | Should -Be 'Deep'
+                $found[0].Hotkey | Should -Be 'J'
+                $found[0].Action | Should -Be 'Jobs'
+            }
+
+            It 'finds a letter bound as a ConsoleKey' {
+                $b = $script:bindings.Clone()
+                $b['Quit'] = [System.ConsoleKey]::X
+                $found = @(Get-HotkeyBindingConflict -Items @([PSCustomObject]@{ Label = 'Export'; Hotkey = 'x' }) -Bindings $b)
+                $found[0].Action | Should -Be 'Quit'
+            }
+
+            It 'finds nothing when hotkeys and bound keys differ' {
+                @(Get-HotkeyBindingConflict -Items @([PSCustomObject]@{ Label = 'A'; Hotkey = 'A' }, [PSCustomObject]@{ Label = '1'; Hotkey = '1' }) -Bindings $script:bindings).Count |
+                Should -Be 0
+            }
+        }
+
+        Describe 'Start-Menu warnings and exit notice' {
+            BeforeEach {
+                Mock Write-MenuExitNotice {}
+                Mock Write-Warning {}
+                $script:menuPath = Join-Path $TestDrive 'notice.menu.yaml'
+                Set-Content -Path $script:menuPath -Encoding UTF8 -Value @"
+menu:
+  items:
+    - label: Slow
+      call: Get-Date
+      async: true
+    - label: Jump
+      call: Get-Date
+      hotkey: J
+    - label: Exit
+      exit: true
+"@
+            }
+
+            It 'warns about a hotkey the Jobs key hides, and repeats it after the menu closes' {
+                Mock Show-MenuFrame {}
+                Mock Get-AsyncMenuJob {}
+                try { Start-Menu -Path $script:menuPath } catch [System.IO.IOException] { }
+                Should -Invoke Write-Warning -ParameterFilter { $Message -like "*'Jump' has hotkey 'J'*Jobs*" }
+                Should -Invoke Write-MenuExitNotice -Times 1 -ParameterFilter { ($Lines -join ' ') -like "*'Jump' has hotkey 'J'*" }
+            }
+
+            It 'tells about running jobs when the menu ends early (Ctrl+C or an error)' {
+                Mock Show-MenuFrame { throw 'menu ended early' }
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'a'; New-JobInfo -Id 2 -Label 'b' } -ParameterFilter { $Running }
+                { Start-Menu -Path $script:menuPath } | Should -Throw
+                Should -Invoke Write-MenuExitNotice -Times 1 -ParameterFilter { $Lines[0] -like '*2 background job(s)*still running*' }
+            }
+
+            It 'says nothing about jobs when the menu ends early with none running' {
+                Set-Content -Path $script:menuPath -Encoding UTF8 -Value "menu:`n  items:`n    - label: Exit`n      exit: true"
+                Mock Show-MenuFrame { throw 'menu ended early' }
+                Mock Get-AsyncMenuJob {}
+                { Start-Menu -Path $script:menuPath } | Should -Throw
+                Should -Invoke Write-MenuExitNotice -Times 0
+            }
+        }
+
+        Describe 'Jobs list colors and scrolling' {
+            It 'colors each state: <State> is <Color>' -TestCases @(
+                @{ State = 'Queued'; Color = 'DarkGray' }
+                @{ State = 'Running'; Color = 'Yellow' }
+                @{ State = 'Stopping'; Color = 'DarkYellow' }
+                @{ State = 'Completed'; Color = 'Green' }
+                @{ State = 'Stopped'; Color = 'DarkYellow' }
+                @{ State = 'Failed'; Color = 'Red' }
+                @{ State = 'Completed (errors)'; Color = 'Red' }
+            ) {
+                param($State, $Color)
+                Get-AsyncStateColor -State $State | Should -Be $Color
+            }
+
+            It 'writes the state in its color on the jobs screen' {
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'A' -State 'Queued'; New-JobInfo -Id 2 -Label 'B' -State 'Completed' }
+                Set-KeyQueue @((New-Key -Key Escape))
+                Show-AsyncJobScreen -Theme $script:theme -Chars $script:chars -KeyBindings $script:bindings
+                Should -Invoke Write-Host -ParameterFilter { $Object -like 'Queued*' -and $ForegroundColor -eq 'DarkGray' }
+                Should -Invoke Write-Host -ParameterFilter { $Object -like 'Completed*' -and $ForegroundColor -eq 'Green' }
+            }
+
+            It 'keeps the selection in view: <Selected> of <Count> in <Rows> rows starts at <Expected>' -TestCases @(
+                @{ Count = 5; Selected = 4; Rows = 10; Top = 0; Expected = 0 }
+                @{ Count = 30; Selected = 0; Rows = 8; Top = 0; Expected = 0 }
+                @{ Count = 30; Selected = 8; Rows = 8; Top = 0; Expected = 1 }
+                @{ Count = 30; Selected = 29; Rows = 8; Top = 0; Expected = 22 }
+                @{ Count = 30; Selected = 3; Rows = 8; Top = 10; Expected = 3 }
+                @{ Count = 30; Selected = 12; Rows = 8; Top = 10; Expected = 10 }
+                @{ Count = 10; Selected = 2; Rows = 8; Top = 9; Expected = 2 }
+            ) {
+                param($Count, $Selected, $Rows, $Top, $Expected)
+                Get-AsyncListTop -Count $Count -Selected $Selected -Rows $Rows -Top $Top | Should -Be $Expected
+            }
+
+            It 'shows only the jobs that fit, and follows the selection' {
+                Mock Get-AsyncWindowHeight { 15 }
+                Mock Get-AsyncMenuJob { 1..30 | ForEach-Object { New-JobInfo -Id $_ -Label "Job $_" -State 'Completed' } }
+                $script:frames = [System.Collections.Generic.List[object]]::new()
+                Mock Clear-ConsoleSafe { $script:frames.Add([System.Collections.Generic.List[string]]::new()) }
+                Mock Write-Host { if ($script:frames.Count -gt 0) { $script:frames[-1].Add([string]$Object) } }
+                $keys = @(1..12 | ForEach-Object { New-Key -Key DownArrow }) + @(New-Key -Key Escape)
+                Set-KeyQueue $keys
+                Show-AsyncJobScreen -Theme $script:theme -Chars $script:chars -KeyBindings $script:bindings
+
+                $first = $script:frames[0] -join "`n"
+                $first | Should -Match '#30 '
+                $first | Should -Not -Match '#20 '
+                $first | Should -Match '24 more below'
+
+                $last = $script:frames[-1] -join "`n"
+                $last | Should -Match "> #18 "
+                $last | Should -Match 'more above'
+                $last | Should -Not -Match '#30 '
+            }
+
+            It 'shows Stopping for a job asked to stop that has not stopped yet' {
+                $saved = $script:YamlTUI_AsyncJobs
+                try {
+                    $script:YamlTUI_AsyncJobs = [System.Collections.Generic.List[object]]::new()
+                    $fakeJob = [PSCustomObject]@{ Id = 9; State = 'Running'; PSBeginTime = [datetime]::Now; PSEndTime = $null; ChildJobs = @() }
+                    $script:YamlTUI_AsyncJobs.Add([PSCustomObject]@{ Label = 'x'; Call = 'x'; Job = $fakeJob; Started = [datetime]::Now; StopRequested = $true })
+                    $info = Get-AsyncMenuJob
+                    $info.State | Should -Be 'Stopping'
+                    $info.IsRunning | Should -BeTrue
+                }
+                finally { $script:YamlTUI_AsyncJobs = $saved }
             }
         }
 

@@ -59,20 +59,129 @@ function Resolve-AsyncMenuTarget {
     throw "Unexpected NodeType '$($Node.NodeType)'. Expected SCRIPT or FUNCTION."
 }
 
+function Assert-AsyncNoConfirmPrompt {
+    <#
+    .SYNOPSIS
+        Refuses, before anything starts, a call that would ask "Are you sure?".
+    .DESCRIPTION
+        A command that supports ShouldProcess asks for confirmation when its
+        ConfirmImpact is at or above $ConfirmPreference, or when -Confirm is given.
+        A background job cannot ask: the call fails there and the action is not
+        done. The job runs in a new runspace, where $ConfirmPreference is High and
+        $WhatIfPreference is off whatever this session has, so those defaults are
+        what is checked. -WhatIf or -Confirm:$false in the YAML mean it will not
+        ask. Prompts a script makes itself (Read-Host, pause,
+        Get-Credential, Remove-Item on a folder with files in it) cannot be known
+        in advance and are not checked here.
+    .PARAMETER Command
+        The CommandInfo being called (cmdlet, function, or script).
+    .PARAMETER Values
+        The parameter values from the YAML, as given (strings 'true'/'false' allowed).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.CommandInfo]$Command,
+
+        [hashtable]$Values = @{}
+    )
+
+    $attr = $null
+    if ($Command -is [System.Management.Automation.CmdletInfo]) {
+        $attr = $Command.ImplementingType.GetCustomAttributes([System.Management.Automation.CmdletAttribute], $true) | Select-Object -First 1
+    }
+    elseif ($null -ne $Command.ScriptBlock) {
+        $attr = $Command.ScriptBlock.Attributes | Where-Object { $_ -is [System.Management.Automation.CmdletBindingAttribute] } | Select-Object -First 1
+    }
+    if ($null -eq $attr -or -not $attr.SupportsShouldProcess) { return }
+
+    $isOn = {
+        param($v)
+        if ($v -is [string]) { return $v -eq 'true' }
+        if ($v -is [System.Management.Automation.SwitchParameter]) { return $v.IsPresent }
+        return [bool]$v
+    }
+    $confirmKey = @('Confirm', 'cf') | Where-Object { $Values.ContainsKey($_) } | Select-Object -First 1
+    $whatIfKey = @('WhatIf', 'wi') | Where-Object { $Values.ContainsKey($_) } | Select-Object -First 1
+
+    if ($null -ne $whatIfKey -and (& $isOn $Values[$whatIfKey])) { return }
+
+    $asks = if ($null -ne $confirmKey) {
+        & $isOn $Values[$confirmKey]
+    }
+    else {
+        # The job's $ConfirmPreference: the default, High.
+        $attr.ConfirmImpact -eq [System.Management.Automation.ConfirmImpact]::High
+    }
+    if (-not $asks) { return }
+
+    throw ("'{0}' asks for confirmation (Are you sure?) before it acts, and a background job cannot ask, so it would not do anything. " +
+        "Add 'Confirm: false' to this item's params to run it without asking, or remove 'async: true' to run it in the foreground.") -f $Command.Name
+}
+
+function Get-BundledThreadJobPath {
+    <#
+    .SYNOPSIS
+        Path of the bundled Microsoft.PowerShell.ThreadJob manifest, or $null.
+    .DESCRIPTION
+        The module ships a copy in lib/ for Windows PowerShell 5.1. It sits next
+        to the module manifest both in Source/ and in the built module; the
+        $PSScriptRoot candidates cover this file being dot-sourced on its own.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    $relative = Join-Path -Path 'lib' -ChildPath (Join-Path -Path 'Microsoft.PowerShell.ThreadJob' -ChildPath 'Microsoft.PowerShell.ThreadJob.psd1')
+    $bases = [System.Collections.Generic.List[string]]::new()
+    $module = $MyInvocation.MyCommand.Module
+    if ($null -ne $module -and -not [string]::IsNullOrEmpty($module.ModuleBase)) { $bases.Add($module.ModuleBase) }
+    if (-not [string]::IsNullOrEmpty($PSScriptRoot)) {
+        $bases.Add((Split-Path -Path $PSScriptRoot -Parent))
+        $bases.Add($PSScriptRoot)
+    }
+    foreach ($base in $bases) {
+        $candidate = Join-Path -Path $base -ChildPath $relative
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return [System.IO.Path]::GetFullPath($candidate)
+        }
+    }
+    return $null
+}
+
 function Assert-ThreadJobAvailable {
     <#
     .SYNOPSIS
-        Throws a clear message when Start-ThreadJob is not available.
+        Makes Start-ThreadJob available, loading the bundled copy if needed.
     .DESCRIPTION
-        PowerShell 7 ships ThreadJob. Windows PowerShell 5.1 needs it installed:
-        Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser
+        PowerShell 7 has thread jobs built in, and a 5.1 session may already have
+        the ThreadJob module installed: either is used as it is. Otherwise the
+        copy of Microsoft.PowerShell.ThreadJob bundled in lib/ is imported, once,
+        the first time a background item is started. Throws a clear message only
+        if neither works.
     #>
     [CmdletBinding()]
     param()
 
-    if ($null -eq (Get-Command -Name 'Start-ThreadJob' -ErrorAction SilentlyContinue)) {
-        throw "Async menu actions need the ThreadJob module, which is built into PowerShell 7 but not Windows PowerShell 5.1. Install it with: Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser"
+    if ($null -ne (Get-Command -Name 'Start-ThreadJob' -ErrorAction SilentlyContinue)) { return }
+
+    $reason = $null
+    $bundled = Get-BundledThreadJobPath
+    if ($null -eq $bundled) {
+        $reason = 'its bundled copy is missing from the lib folder'
     }
+    else {
+        try {
+            Import-Module -Name $bundled -ErrorAction Stop
+        }
+        catch {
+            $reason = "its bundled copy could not be loaded: $($_.Exception.Message)"
+        }
+    }
+    if ($null -ne (Get-Command -Name 'Start-ThreadJob' -ErrorAction SilentlyContinue)) { return }
+    if ($null -eq $reason) { $reason = 'its bundled copy did not provide Start-ThreadJob' }
+
+    throw "Background menu items need thread jobs, and $reason. Install the module with: Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser"
 }
 
 function Start-AsyncMenuAction {
@@ -194,6 +303,9 @@ function Get-AsyncMenuJob {
     foreach ($entry in (Get-AsyncJobRegistry).ToArray()) {
         $state = [string]$entry.Job.State
         if ($entry.StopRequested -and $state -eq 'Failed') { $state = 'Stopped' }
+        # Stopping is asynchronous: the job can still say Running for a moment
+        # (or longer, inside a call that cannot be interrupted) after S.
+        if ($entry.StopRequested -and $state -in @('NotStarted', 'Running')) { $state = 'Stopping' }
         $isRunning = $state -in @('NotStarted', 'Running', 'Stopping')
         # Thread jobs run a few at a time (5 by default); the rest wait their turn.
         if ($state -eq 'NotStarted') { $state = 'Queued' }
@@ -248,7 +360,13 @@ function Receive-AsyncMenuJob {
 function Stop-AsyncMenuJob {
     <#
     .SYNOPSIS
-        Stops running menu jobs (all, or one by id).
+        Asks running menu jobs to stop (all, or one by id), without waiting.
+    .DESCRIPTION
+        Stop-Job waits until the job has stopped, and a job inside a call that
+        cannot be interrupted (a long web request, a .NET wait) only stops when
+        that call returns -- which would freeze the menu. The stop is requested
+        here and happens in the background; the jobs screen shows 'Stopping'
+        until it is done.
     #>
     [CmdletBinding()]
     param(
@@ -260,7 +378,12 @@ function Stop-AsyncMenuJob {
         if ($PSBoundParameters.ContainsKey('Id') -and $entry.Job.Id -ne $Id) { continue }
         if ([string]$entry.Job.State -in @('NotStarted', 'Running')) {
             $entry.StopRequested = $true
-            Stop-Job -Job $entry.Job
+            if ($entry.Job -is [System.Management.Automation.Job2]) {
+                $entry.Job.StopJobAsync()
+            }
+            else {
+                Stop-Job -Job $entry.Job
+            }
         }
     }
 }

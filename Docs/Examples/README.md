@@ -38,11 +38,13 @@ Try:
 - Session function: a function defined by Register-ExampleHooks.ps1 runs inside the job.
 - Bad value in the YAML: refuses to start and shows PowerShell's own error.
 - Job that fails: shows as Failed on the jobs screen, with its error.
+- Asks "Are you sure?": refused before it starts, with the reason; "Same command with Confirm: false" runs.
+- Jobs screen colors: Queued gray, Running yellow, Completed green, errors red. Press S on a running job: it shows Stopping, then Stopped.
 - Start Slow count six times in a row: 5 run at once, the sixth shows as Queued and starts when one finishes.
 - Quit (X) while a job is still running: choose to wait, stop it, leave it running, or go back.
 
-Windows PowerShell 5.1 needs the ThreadJob module first:
-`Install-Module Microsoft.PowerShell.ThreadJob -Scope CurrentUser`
+Works on PowerShell 7 and Windows PowerShell 5.1 with nothing to install: on 5.1 the
+module loads its bundled copy of ThreadJob when it is not already installed.
 
 Related files:
 - Docs/Examples/Fixtures/menus/advanced.async.menu.yaml

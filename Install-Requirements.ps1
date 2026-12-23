@@ -82,4 +82,64 @@ else {
     Write-Host "YamlDotNet.dll installed to: $dllDestination"
 }
 
+# -- Microsoft.PowerShell.ThreadJob --------------------------------------------
+# Bundled for Windows PowerShell 5.1, which has no thread jobs built in. Loaded
+# only when Start-ThreadJob is missing (see Initialize-ThreadJob); PowerShell 7
+# always uses its own. MIT licensed: LICENSE and ThirdPartyNotices.txt ship with it.
 
+$threadJobVersion = '2.2.0'
+$threadJobDir = Join-Path $libDir 'Microsoft.PowerShell.ThreadJob'
+$threadJobManifest = Join-Path $threadJobDir 'Microsoft.PowerShell.ThreadJob.psd1'
+
+if (Test-Path -LiteralPath $threadJobManifest) {
+    Write-Host "Microsoft.PowerShell.ThreadJob already present: $threadJobDir"
+}
+else {
+    Write-Host "Downloading Microsoft.PowerShell.ThreadJob $threadJobVersion from the PowerShell Gallery..."
+    $null = New-Item -ItemType Directory -Path $threadJobDir -Force
+
+    $tjUrl = "https://www.powershellgallery.com/api/v2/package/Microsoft.PowerShell.ThreadJob/$threadJobVersion"
+    $tjTemp = Join-Path ([System.IO.Path]::GetTempPath()) "Microsoft.PowerShell.ThreadJob.$threadJobVersion.nupkg"
+    try {
+        $wc = [System.Net.WebClient]::new()
+        $wc.DownloadFile($tjUrl, $tjTemp)
+        $wc.Dispose()
+    }
+    catch {
+        throw "Failed to download Microsoft.PowerShell.ThreadJob from the PowerShell Gallery: $_"
+    }
+
+    Add-Type -AssemblyName 'System.IO.Compression.FileSystem'
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($tjTemp)
+    try {
+        # The module files only; NuGet packaging files are left out.
+        $wanted = @(
+            'Microsoft.PowerShell.ThreadJob.dll'
+            'Microsoft.PowerShell.ThreadJob.psd1'
+            'LICENSE'
+            'ThirdPartyNotices.txt'
+            'en-us/Microsoft.PowerShell.ThreadJob.dll-Help.xml'
+        )
+        foreach ($name in $wanted) {
+            $entry = $zip.Entries | Where-Object { $_.FullName -ieq $name } | Select-Object -First 1
+            if ($null -eq $entry) {
+                throw "Could not find $name in the Microsoft.PowerShell.ThreadJob package. Entries found:`n$($zip.Entries.FullName -join "`n")"
+            }
+            $dest = Join-Path $threadJobDir $name
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force
+            $stream = $entry.Open()
+            $fileStream = [System.IO.File]::Create($dest)
+            try { $stream.CopyTo($fileStream) }
+            finally {
+                $fileStream.Dispose()
+                $stream.Dispose()
+            }
+        }
+    }
+    finally {
+        $zip.Dispose()
+        Remove-Item -LiteralPath $tjTemp -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-Host "Microsoft.PowerShell.ThreadJob installed to: $threadJobDir"
+}
