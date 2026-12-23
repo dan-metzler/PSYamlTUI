@@ -42,6 +42,18 @@ function Start-Menu {
         absolute paths or paths such as '../other/Do-Thing.ps1'. Off by default. Only use
         this with menu and vars files you trust. Submenu 'import' paths are not affected
         and must still stay inside the root menu directory.
+    .PARAMETER JobSession
+        Carries a sign-in session (or other state) from the menu into each background
+        ('async: true') job. A background job starts with fresh copies of modules, so
+        a session made in the menu's PowerShell session (New-PASSession, a token kept
+        by an API module, ...) is not there unless it is handed over. A hashtable:
+          Export  Optional scriptblock, run in the menu each time a job starts. What
+                  it returns is passed to Import.
+          Import  Scriptblock run inside the job, after the call's own module is
+                  loaded and before the call, given Export's result as its first
+                  argument. It is re-created inside the job from its text, so it
+                  cannot use the launcher's variables: pass what it needs via Export.
+        If Import fails, the job fails with a message saying so.
     .EXAMPLE
         Start-Menu -Path 'C:\MyApp\menu.yaml' -VarsPath 'C:\MyApp\vars.yaml'
     .EXAMPLE
@@ -51,6 +63,13 @@ function Start-Menu {
     .EXAMPLE
         Start-Menu -Path .\menu.yaml -AllowExternalScripts
         # Menu items may call scripts in any folder
+    .EXAMPLE
+        New-PASSession -Credential $cred -BaseURI https://pvwa.example.com
+        Start-Menu -Path .\menu.yaml -JobSession @{
+            Export = { Get-PASSession }
+            Import = { param($State) Use-PASSession -Session $State }
+        }
+        # Background items use the psPAS session made before the menu started
     #>
     [CmdletBinding(DefaultParameterSetName = 'ThemeHashtable')]
     param(
@@ -120,12 +139,19 @@ function Start-Menu {
         # When set, script calls may resolve outside the root menu directory.
         # Deliberately a launcher parameter and not a YAML key, so a menu file
         # cannot turn off its own root-jail.
-        [switch]$AllowExternalScripts
+        [switch]$AllowExternalScripts,
+
+        # Hands a session from the menu to each background job: @{ Export = {...}; Import = {...} }.
+        [hashtable]$JobSession
     )
 
     # -- Validate key bindings --------------------------------------------------
     try { Assert-KeyBindings -Bindings $KeyBindings }
     catch { throw $_ }
+
+    # -- Validate and keep the job session handoff (used by async items) --------
+    Assert-JobSession -JobSession $JobSession
+    $script:YamlTUI_JobSession = $JobSession
 
     # Build the dispatch table once per Start-Menu session. Show-MenuFrame
     # recursion will reuse it instead of rebuilding at every menu level.
@@ -231,6 +257,9 @@ function Start-Menu {
     try { $cursorWasVisible = [Console]::CursorVisible } catch {}
     try { [Console]::CursorVisible = $false } catch {}
 
+    # Jobs from an earlier run in this session can ask their questions here again.
+    Set-AsyncJobPromptAttached -Attached $true
+
     $closedNormally = $false
     try {
         # -- Start the interactive loop -----------------------------------------
@@ -259,11 +288,19 @@ function Start-Menu {
 
         # Also runs when the menu is ended by Ctrl+C or an error, so jobs still
         # running are never left without a word.
+        # Nobody can answer a job's question once the menu is closed: a job waiting
+        # for input, or asking later, ends with an error that says so.
+        $waitingAtClose = Get-AsyncWaitingCount
+        Set-AsyncJobPromptAttached -Attached $false
+
         $notice = [System.Collections.Generic.List[string]]::new()
         $runningCount = if ($closedNormally) { $script:YamlTUI_JobsLeftRunning } else { @(Get-AsyncMenuJob -Running).Count }
         if ($runningCount -gt 0) {
             $notice.Add("PSYamlTUI: $runningCount background job(s) from the menu are still running in this PowerShell session.")
             $notice.Add('See them with Get-Job, and their output with Receive-Job. Closing this session stops them.')
+        }
+        if ($waitingAtClose -gt 0) {
+            $notice.Add("PSYamlTUI: $waitingAtClose background job(s) were waiting for input and end with an error, as the menu is closed.")
         }
         foreach ($w in $setupWarnings) { $notice.Add("WARNING: $w") }
         if ($notice.Count -gt 0) { Write-MenuExitNotice -Lines $notice.ToArray() }

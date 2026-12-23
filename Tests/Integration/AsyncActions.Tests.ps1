@@ -137,6 +137,81 @@ menu:
             $script:YamlTUI_Quit | Should -BeTrue
         }
 
+        It 'hands the menu''s sign-in session to the job with -JobSession' {
+            # A module that keeps its session in its own scope, as psPAS does.
+            $apiModule = Join-Path $TestDrive 'IntApi\IntApi.psm1'
+            $null = New-Item -Path (Split-Path $apiModule) -ItemType Directory -Force
+            Set-Content -Path $apiModule -Encoding UTF8 -Value @'
+function New-IntApiSession { param([string]$User) $script:Session = [PSCustomObject]@{ User = $User } }
+function Get-IntApiSession { $script:Session }
+function Use-IntApiSession { param([Parameter(Mandatory)]$Session) $script:Session = $Session }
+function Get-IntApiData { if ($null -eq $script:Session) { throw 'Not signed in.' } "signed in as $($script:Session.User)" }
+'@
+            Import-Module -Name $apiModule -Force
+            try {
+                New-IntApiSession -User 'menu-user'
+                $script:menuPath = Join-Path $script:menuRoot 'session.menu.yaml'
+                Set-Content -Path $script:menuPath -Encoding UTF8 -Value "menu:`n  items:`n    - label: Data`n      async: true`n      call: Get-IntApiData`n    - label: Exit`n      exit: true"
+
+                $script:YamlTUI_JobSession = @{
+                    Export = { @{ Session = Get-IntApiSession; Module = (Get-Module IntApi).Path } }
+                    Import = { param($State) Import-Module $State.Module; Use-IntApiSession -Session $State.Session }
+                }
+                Invoke-TestMenu -Keys @((New-Key -Key Enter), (New-Key -Char 'x' -Key X), (New-Key -Char 'q' -Key Q))
+
+                $job = @(Get-AsyncMenuJob)[0]
+                $job.State | Should -Be 'Completed' -Because ((Receive-AsyncMenuJob -Id $job.Id | ForEach-Object { "$_" }) -join ' | ')
+                Receive-AsyncMenuJob -Id $job.Id | Should -Be 'signed in as menu-user'
+            }
+            finally {
+                $script:YamlTUI_JobSession = $null
+                $script:menuPath = Join-Path $script:menuRoot 'menu.yaml'
+                Remove-Module -Name IntApi -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'asks the job''s own questions in the menu, again after a refused answer, and the job finishes with them' {
+            Set-Content -Path (Join-Path $script:menuRoot 'scripts\Ask.ps1') -Encoding UTF8 -Value @'
+do {
+    $server = Read-Host 'Server name'
+    $ok = $server -like 'web*'
+    if (-not $ok) { Write-Host "No server called $server, try again." }
+} until ($ok)
+function Remove-Cache { [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param() if ($PSCmdlet.ShouldProcess('cache')) { 'cache cleared' } }
+Remove-Cache
+"done with $server"
+'@
+            $script:menuPath = Join-Path $script:menuRoot 'ask.menu.yaml'
+            Set-Content -Path $script:menuPath -Encoding UTF8 -Value "menu:`n  items:`n    - label: Ask`n      async: true`n      call: ./scripts/Ask.ps1`n    - label: Exit`n      exit: true"
+            $script:answers = [System.Collections.Queue]::new(@('db1', 'web01', 'y'))
+            $script:asked = [System.Collections.Generic.List[string]]::new()
+            Mock Read-AsyncAnswerLine { $script:asked.Add($Prompt); $script:answers.Dequeue() }
+            # The user answers the questions on the Started screen, then presses a key.
+            Mock Read-ConsoleKey {
+                if ($NonBlocking -and $script:answers.Count -gt 0) { return $null }
+                if ($script:KeyQueue.Count -eq 0) { if ($NonBlocking) { return $null }; throw 'test ran out of keys' }
+                $k = $script:KeyQueue.Dequeue()
+                if ([string]$k.KeyChar -eq 'q') {
+                    foreach ($e in (Get-AsyncJobRegistry).ToArray()) { $null = Wait-Job -Job $e.Job -Timeout 30 }
+                }
+                $k
+            }
+            try {
+                Invoke-TestMenu -Keys @((New-Key -Key Enter), (New-Key -Char 'x' -Key X), (New-Key -Char 'q' -Key Q))
+            }
+            finally {
+                $script:menuPath = Join-Path $script:menuRoot 'menu.yaml'
+            }
+
+            $script:asked | Should -Be @('Server name', 'Server name', 'Choice')
+            $job = @(Get-AsyncMenuJob)[0]
+            $job.State | Should -Be 'Completed' -Because ((Receive-AsyncMenuJob -Id $job.Id | ForEach-Object { "$_" }) -join ' | ')
+            $out = @(Receive-AsyncMenuJob -Id $job.Id | ForEach-Object { "$_" })
+            $out | Should -Contain 'cache cleared'
+            $out | Should -Contain 'done with web01'
+            $out | Should -Contain 'No server called db1, try again.'
+        }
+
         It 'starts nothing and goes straight back to the menu when a prompt is cancelled' {
             Mock Invoke-UIPrompt { throw [System.OperationCanceledException]::new('Cancelled at the prompt for ''Server''.') }
             Invoke-TestMenu -Keys @(

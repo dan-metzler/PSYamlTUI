@@ -56,22 +56,44 @@ items:
     params:
       Seconds: 'lots'
 
+  - label: 'Asks questions while it runs (Read-Host)'
+    description: 'Each question pauses the job and the menu asks it; a refused answer is asked again'
+    details: 'Connect-ExampleServer.ps1 calls Read-Host in a loop until the name starts with web, then asks for a port a few seconds later. Answer the first question on the Started screen; for the second, watch the footer and press J.'
+    hotkey: 'K'
+    async: true
+    call: './scripts/Connect-ExampleServer.ps1'
+
   - label: 'Job that fails'
     description: 'Shows as Failed on the jobs screen, with its error'
     hotkey: 'E'
     async: true
     call: './scripts/Invoke-ExampleFailure.ps1'
 
-  - label: 'Asks "Are you sure?" (refuses to start)'
-    description: 'ConfirmImpact High: a job cannot ask, so the menu refuses and explains why'
+  - label: 'Asks "Are you sure?" while it runs'
+    description: 'ConfirmImpact High: the job pauses at the question and the menu asks it'
     hotkey: 'C'
     async: true
     call: './scripts/Clear-ExampleCache.ps1'
 
   - label: 'Same command with Confirm: false'
-    description: 'Confirm: false in params means it does not ask, so it can run in the background'
+    description: 'Confirm: false in params means it does not ask'
     hotkey: 'N'
     async: true
     call: './scripts/Clear-ExampleCache.ps1'
     params:
       Confirm: false
+
+  - label: 'Signed-in API call (session handed to the job)'
+    description: 'The launcher signs in before the menu starts; -JobSession gives the job that session'
+    details: 'Get-ExampleApiData comes from the ExampleApi module, which keeps its sign-in inside the module (like psPAS and New-PASSession). Without Start-Menu -JobSession this job would fail with "Not signed in".'
+    hotkey: 'L'
+    async: true
+    call: 'Get-ExampleApiData'
+    params:
+      Count: 3
+
+  - label: 'Script that uses the API session'
+    description: 'A script calling the same signed-in module, also in the background'
+    hotkey: 'R'
+    async: true
+    call: './scripts/Get-ExampleApiReport.ps1'

@@ -38,8 +38,10 @@ Try:
 - Session function: a function defined by Register-ExampleHooks.ps1 runs inside the job.
 - Bad value in the YAML: refuses to start and shows PowerShell's own error.
 - Job that fails: shows as Failed on the jobs screen, with its error.
-- Asks "Are you sure?": refused before it starts, with the reason; "Same command with Confirm: false" runs.
-- Jobs screen colors: Queued gray, Running yellow, Completed green, errors red. Press S on a running job: it shows Stopping, then Stopped.
+- Asks questions while it runs: the script calls Read-Host. The first question is asked on the Started screen; give a name that does not start with "web" and it is asked again, with the script's message above it. The second question comes a few seconds later: the footer says a job is waiting, and J then Enter answers it.
+- Asks "Are you sure?" while it runs: the confirmation is asked by the menu, with Yes/No choices; "Same command with Confirm: false" does not ask.
+- Jobs screen colors: Queued gray, Running yellow, Waiting for input cyan, Completed green, errors red. Press S on a running job: it shows Stopping, then Stopped.
+- Signed-in API call: the launcher signs in to a stand-in API module (Modules/ExampleApi) before the menu starts, the way New-PASSession does, and hands the session to the job with `Start-Menu -JobSession`. "Script that uses the API session" does the same from a script.
 - Start Slow count six times in a row: 5 run at once, the sixth shows as Queued and starts when one finishes.
 - Quit (X) while a job is still running: choose to wait, stop it, leave it running, or go back.
 
@@ -48,6 +50,7 @@ module loads its bundled copy of ThreadJob when it is not already installed.
 
 Related files:
 - Docs/Examples/Fixtures/menus/advanced.async.menu.yaml
+- Docs/Examples/Modules/ExampleApi/ExampleApi.psm1 and Docs/Examples/MenuLaunchers/Advanced-Example.ps1 (-JobSession)
 - Docs/menu-yaml-reference.md (Background (async) Items)
 
 ## Advanced Hook Behavior Demo

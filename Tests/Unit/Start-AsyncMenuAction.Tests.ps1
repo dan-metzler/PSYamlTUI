@@ -21,6 +21,19 @@ Start-Sleep -Seconds 30
 [System.Threading.Thread]::Sleep(3000)
 'done'
 '@
+    # A module that keeps its sign-in in its own scope, the way psPAS does.
+    $script:ApiModule = Join-Path $TestDrive 'TestApi\TestApi.psm1'
+    $null = New-Item -Path (Split-Path $script:ApiModule) -ItemType Directory -Force
+    Set-Content -Path $script:ApiModule -Encoding UTF8 -Value @'
+function New-TestApiSession { param([string]$User) $script:Session = [PSCustomObject]@{ User = $User; Token = 'tok-' + $User } }
+function Get-TestApiSession { $script:Session }
+function Use-TestApiSession { param([Parameter(Mandatory)]$Session) $script:Session = $Session }
+function Get-TestApiData { if ($null -eq $script:Session) { throw 'Not signed in to TestApi.' } "data for $($script:Session.User) with $($script:Session.Token)" }
+Export-ModuleMember -Function *
+'@
+    Set-Content -Path (Join-Path $script:Root 'scripts\Use-Api.ps1') -Encoding UTF8 -Value @'
+Get-TestApiData
+'@
     Set-Content -Path (Join-Path $TestDrive 'Outside.ps1') -Encoding UTF8 -Value '"outside ran"'
 
     # Session-only function: does not exist in a new runspace unless re-created there.
@@ -311,6 +324,65 @@ Write-Error 'soft error'
 
         It 'throws for an unknown job id' {
             { Receive-AsyncMenuJob -Id 999999 } | Should -Throw -ExpectedMessage '*No menu job*'
+        }
+    }
+
+    Context 'Job session handoff (Start-Menu -JobSession)' {
+        BeforeAll {
+            Import-Module -Name $script:ApiModule -Force
+            New-TestApiSession -User 'dan'
+            # What Export would return, and the Import text, as Invoke-AsyncMenuSelection passes them.
+            $script:State = @{ Session = (Get-TestApiSession); Module = $script:ApiModule }
+            $script:ImportText = { param($State) Import-Module -Name $State.Module; Use-TestApiSession -Session $State.Session }.ToString()
+        }
+        AfterAll {
+            Remove-Module -Name TestApi -ErrorAction SilentlyContinue
+        }
+
+        It 'without a handoff the job has no session (the problem this solves)' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Get-TestApiData') -RootDir $script:Root
+            $null = Wait-Job -Job $entry.Job -Timeout 30
+            (Receive-AsyncMenuJob -Id $entry.Job.Id | ForEach-Object { "$_" }) -join ' ' | Should -Match 'Not signed in'
+        }
+
+        It 'a module function gets the session, and loading its module first does not wipe it' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Get-TestApiData') -RootDir $script:Root `
+                -SessionImport $script:ImportText -SessionState $script:State
+            Wait-TestJob $entry
+            $entry.Job.State | Should -Be 'Completed'
+            Receive-AsyncMenuJob -Id $entry.Job.Id | Should -Be 'data for dan with tok-dan'
+        }
+
+        It 'a script that uses the module gets the session' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode SCRIPT './scripts/Use-Api.ps1') -RootDir $script:Root `
+                -SessionImport $script:ImportText -SessionState $script:State
+            Wait-TestJob $entry
+            Receive-AsyncMenuJob -Id $entry.Job.Id | Should -Be 'data for dan with tok-dan'
+        }
+
+        It 'fails the job with a clear message when Import throws' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Get-Date') -RootDir $script:Root `
+                -SessionImport { throw 'token expired' }.ToString()
+            $null = Wait-Job -Job $entry.Job -Timeout 30
+            $entry.Job.State | Should -Be 'Failed'
+            (Receive-AsyncMenuJob -Id $entry.Job.Id | ForEach-Object { "$_" }) -join ' ' | Should -Match 'Job session import failed.*token expired'
+        }
+
+        It 'fails the job when Import only writes an error, and does not run the call' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Write-Output') -RootDir $script:Root -Splat @{ InputObject = 'call ran' } `
+                -SessionImport { Write-Error 'no such session' }.ToString()
+            $null = Wait-Job -Job $entry.Job -Timeout 30
+            $entry.Job.State | Should -Be 'Failed'
+            $out = @(Receive-AsyncMenuJob -Id $entry.Job.Id | ForEach-Object { "$_" })
+            ($out -join ' ') | Should -Match 'Job session import failed.*no such session'
+            $out | Should -Not -Contain 'call ran'
+        }
+
+        It 'does not pass Import''s own output to the call''s output' {
+            $entry = Start-AsyncMenuAction -Node (New-TestNode FUNCTION 'Write-Output') -RootDir $script:Root -Splat @{ InputObject = 'only this' } `
+                -SessionImport { 'import chatter' }.ToString()
+            Wait-TestJob $entry
+            Receive-AsyncMenuJob -Id $entry.Job.Id | Should -Be 'only this'
         }
     }
 

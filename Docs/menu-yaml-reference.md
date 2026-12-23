@@ -274,7 +274,20 @@ With `async: true` the call runs in the background and the menu is ready again s
 2. Every parameter the call needs is collected first, in the menu. Values from `params` are checked the same way PowerShell checks them when it runs the call, with the same error messages, so a wrong value is reported now instead of failing in the background. Anything mandatory that `params` does not supply is asked for; passwords are masked. **Ctrl+C or Esc at a prompt cancels**: nothing starts, and you are back in the menu.
 3. The call starts as a background thread job.
 
-A command that would ask **"Are you sure?"** before acting (one with `ConfirmImpact = 'High'`, such as `Clear-RecycleBin`, or any command given `Confirm: true`) is refused at step 2 with a message, because a background job cannot ask and the action would silently not happen. Add `Confirm: false` under `params` to run it without asking, or remove `async: true` to run it in the foreground, where it asks as usual.
+### Questions a job asks while it runs
+
+A background job can still ask for input. When the script or function calls `Read-Host`, `Get-Credential` or `pause`, asks **"Are you sure?"** (a command with `ConfirmImpact = 'High'`, `Remove-Item` on a folder that still has files in it), or calls a command without one of its mandatory parameters, **the job pauses and the menu asks you**. Your answer goes back to the job, which carries on in the background.
+
+- **Right after starting**, while the "Started" screen is up, a question is asked there at once. So a script that begins with `Read-Host` feels the same as in the foreground: answer, and it runs on in the background.
+- **Later**, the menu footer shows `! 1 background job is waiting for input - press [J] to answer`, and the job shows as **Waiting for input** on the jobs screen. Select it and press Enter to answer.
+- **Any number of questions** work, in any order: a script that asks again after a value it did not accept is simply asked again. Each question shows the job's latest output above it, so a message such as "Can't reach web01, try again" is right there.
+- Answers work as in the console: passwords and `-AsSecureString` are masked, typed values are converted to the type asked for (and asked again if they cannot be), arrays are asked one element at a time until an empty line, `!?` shows a parameter's help message, and confirmations show their choices with the default (`[Y] Yes  [A] Yes to All  [N] No  [L] No to All  [?] Help`). Suspend is not offered: a background job cannot open a nested prompt.
+- **Esc** leaves the question for later; the job stays paused. **S** on the jobs screen stops a paused job right away.
+- `Confirm: false` under `params` still runs a command without its "Are you sure?" question.
+
+Nobody can answer once the menu has closed. A job that is waiting when the menu closes, or that asks a question afterwards (after **Leave them running**), ends with an error saying so; it never carries on with an empty answer. The quit screen points this out before you leave jobs waiting. Opening the menu again with `Start-Menu` lets jobs that are still running ask again.
+
+Code that reads keys from the console itself (`[Console]::ReadKey()`, `[Console]::ReadLine()`, `[Console]::Read()`, `$Host.UI.RawUI.ReadKey()`) cannot be passed to the menu, and would compete with the menu for the keyboard. An item whose own script or function does this is refused before it starts, with the line it found; use `Read-Host` instead, or run the item in the foreground. Commands it calls from other files are not checked. Windows such as `Out-GridView` are not supported in background jobs.
 
 ### Jobs screen
 
@@ -286,6 +299,7 @@ States are colored so they can be told apart at a glance:
 |---|---|---|
 | Queued | gray | Waiting for a free slot (see below) |
 | Running | yellow | Running now |
+| Waiting for input | cyan | Paused until you answer its question (select it and press Enter) |
 | Stopping | dark yellow | Asked to stop; stops as soon as the current command lets it |
 | Completed | green | Finished |
 | Stopped | dark yellow | Stopped with `S` or when quitting |
@@ -298,7 +312,7 @@ At most 5 background jobs run at the same time (the thread job default). Jobs st
 | Key | Action |
 |---|---|
 | `Up` / `Down` | Select a job |
-| `Enter` | Show the job's output, messages, and errors (so far, if it is still running) |
+| `Enter` | Show the job's output, messages, and errors (so far, if it is still running). For a job waiting for input, ask its question. |
 | `S` | Stop the selected job. The menu does not wait: the job shows **Stopping** until it has stopped. A job inside a command that cannot be interrupted (a long web request, for example) stops when that command returns. |
 | `C` | Clear finished jobs from the list |
 | `Esc` / `J` | Back to the menu |
@@ -311,9 +325,9 @@ Bound keys (J for Jobs, Q for Quit, H for Home, B for Back, and any you set with
 
 Quitting (the Quit key or an `exit` item) while jobs are running asks what to do:
 
-- **Wait** for them to finish, then quit.
+- **Wait** for them to finish, then quit. Questions the jobs ask meanwhile are asked as they come.
 - **Stop** them and quit.
-- **Leave** them running and quit. They keep running in the same PowerShell session; use `Get-Job` and `Receive-Job` to see them. Closing that session stops them.
+- **Leave** them running and quit. They keep running in the same PowerShell session; use `Get-Job` and `Receive-Job` to see them. Closing that session stops them. A job that needs an answer after this ends with an error, as nobody can answer it.
 - **Esc** goes back to the menu.
 
 If the menu ends any other way (Ctrl+C, or an error) while jobs are running, a note after it closes says how many are still running and where to find them.
@@ -321,7 +335,7 @@ If the menu ends any other way (Ctrl+C, or an error) while jobs are running, a n
 ### Requirements and limits
 
 - **Nothing to install.** PowerShell 7 has thread jobs built in. On Windows PowerShell 5.1, PSYamlTUI uses the ThreadJob module if it is installed, and otherwise loads its own bundled copy (Microsoft.PowerShell.ThreadJob 2.2.0) the first time an async item starts.
-- **The job cannot ask for anything.** Once it starts it has no console, so `Read-Host`, `pause`, `Get-Credential`, a confirmation prompt inside the script, or `Remove-Item` on a folder that still has files in it (without `-Recurse`) fails there, and the job shows as **Completed (errors)**. These cannot be detected before the job starts. Collect what the script needs through its parameters, and pass `-Confirm:$false` or `-Recurse` inside the script where it would otherwise ask.
+- **Questions** are asked by the menu (see above). With an old ThreadJob module (before 2.0) installed on Windows PowerShell 5.1, jobs cannot pass questions on and a question fails in the job; the bundled copy, or any newer ThreadJob, supports it.
 - **Functions** from modules work as usual: the job imports the module. A function defined only in your session (for example in a hooks file) is copied into the job, but other functions it calls are not. Put such functions in a module or call a script file instead.
 - **Parameter types that cannot be typed at a prompt**, such as a mandatory `[switch]`, `[scriptblock]`, or hashtable, must be set under `params`.
 - **Dynamic parameters** (parameters a command adds depending on other values, such as `-File` for a disk path in `Get-ChildItem`) come from the values under `params`, exactly as in PowerShell. A value typed at a prompt does not add more.
@@ -332,11 +346,39 @@ If the menu ends any other way (Ctrl+C, or an error) while jobs are running, a n
 
 Each job runs separately from the menu, with its own variables, functions, and modules, so a job cannot change the menu or another job's variables. Some things are shared by the whole PowerShell session, though:
 
-- **Sign-ins and connections made by before hooks are not shared.** Hooks run in the menu's session. If a hook connects to a service (for example `Connect-ExchangeOnline` or `Connect-AzAccount`) or stores a token in a variable, the job does not have that connection or variable. Connect inside the script or function itself, or pass what it needs (such as a token) as a parameter.
+- **Sign-ins are not shared on their own.** A sign-in made in the menu's session, by the launcher or a before hook (for example `New-PASSession`, or a token an API module keeps), is not in the job: the job loads fresh copies of modules. Hand it over with `Start-Menu -JobSession` (next section), or sign in inside the script itself.
 - **Environment variables are shared.** A job that sets `$env:NAME` changes it for the menu and every other job too. Avoid changing environment variables in jobs, or use plain variables instead.
 - **Files are shared.** Two jobs (or a job and a foreground item) writing the same file at the same time can clash. Give each job its own output file.
 - **The console is shared.** Normal output and `Write-Host` are captured for the jobs screen, but a script that writes straight to the console (for example `[Console]::Write`) or clears it would draw over the menu.
 - **Finished jobs keep their output** in memory until they are cleared with **C** on the jobs screen or the PowerShell session closes.
+
+### Sign-ins and sessions (`-JobSession`)
+
+Many API modules keep their sign-in inside the module: psPAS stores the session from `New-PASSession` there, and every other psPAS command uses it. A background job starts with a fresh copy of the module, so without help every call in the job fails as signed out.
+
+`Start-Menu -JobSession` hands the session over. It works with any module that can read out its session and put one back:
+
+```powershell
+New-PASSession -Credential $cred -BaseURI 'https://pvwa.example.com'
+
+Start-Menu -Path .\menu.yaml -JobSession @{
+    # Runs in the menu each time a background job starts. What it returns goes to Import.
+    Export = { Get-PASSession }
+    # Runs inside the job, after the item's own module is loaded and before the item runs.
+    Import = { param($State) Use-PASSession -Session $State }
+}
+```
+
+- **Export** is optional. It runs in the menu at the moment each job starts (after any parameter prompts), so a session that was refreshed after launch is the one the job gets. If it throws, the job is not started and the menu says why.
+- **Import** runs inside every background job before the item, whether the item is a script or a function. It is re-created inside the job from its text, so it cannot use the launcher's variables. Pass what it needs through Export; Export can return several things at once, for example `@{ PAS = Get-PASSession; Token = $apiToken }`.
+- **If Import fails** (an error, even one that would normally only be written), the job fails with "Job session import failed" and the item does not run.
+- A module that is not on the module path can be loaded in Import: return its path from Export (`(Get-Module MyApi).Path`) and `Import-Module` it before handing over the session. The advanced example launcher does this.
+
+Keep in mind:
+
+- The job gets the session **as it was when the job started**. If the session expires while a long job runs, the job fails as it would in the foreground. For psPAS, `(Get-PASSession).Refresh()` resets the idle timer.
+- **Jobs running at the same time share one session** object. That is normally fine for REST sessions such as psPAS's, but a module that does not allow it needs a session per job.
+- A module that keeps its sign-in for the **whole process** rather than inside the module needs no handoff: the job is in the same process.
 
 ---
 

@@ -159,20 +159,27 @@ function Show-MenuFrame {
     $kdByEnum = $script:YamlTUI_KeyDispatch.ByEnum
     $kdByChar = $script:YamlTUI_KeyDispatch.ByChar
 
+    # While background jobs run, the footer says when one is waiting for input.
+    $jobsKeyLabel = Get-AsyncKeyLabel -Bindings $KeyBindings -Action 'Jobs' -Default ''
+
     while ($running) {
         # Home signal: at root we stay and re-render; elsewhere we bubble up
         if ($IsRoot -and $script:YamlTUI_Home) { $script:YamlTUI_Home = $false }
 
-        if ($partialNavPrev -ge 0) {
+        $watchJobs = Test-AsyncJobsActive
+        $waitingShown = if ($watchJobs) { Get-AsyncWaitingCount } else { 0 }
+        if ($partialNavPrev -lt 0 -or $waitingShown -gt 0) {
+            $partialNavPrev = -1
+            $frameFooter = if ($waitingShown -gt 0) { Get-AsyncWaitingNotice -Count $waitingShown -JobsKey $jobsKeyLabel } else { $footerText }
+            Write-MenuFrame -Title $title -Items $items -SelectedIndex $idx `
+                -Breadcrumb $Breadcrumb -TermProfile $TermProfile -Chars $Chars -FooterText $frameFooter `
+                -IndexNavigation:$IndexNavigation -StatusData $StatusData -Theme $Theme
+        }
+        else {
             Write-AnsiNavUpdate -Items $items -PrevIdx $partialNavPrev -NewIdx $partialNavNew `
                 -Breadcrumb $Breadcrumb -InnerWidth $innerWidth -Chars $Chars
             $partialNavPrev = -1
             $partialNavNew  = -1
-        }
-        else {
-            Write-MenuFrame -Title $title -Items $items -SelectedIndex $idx `
-                -Breadcrumb $Breadcrumb -TermProfile $TermProfile -Chars $Chars -FooterText $footerText `
-                -IndexNavigation:$IndexNavigation -StatusData $StatusData -Theme $Theme
         }
 
         if ($IndexNavigation) {
@@ -199,6 +206,11 @@ function Show-MenuFrame {
                 }
 
                 $key = Read-ConsoleKey -NonBlocking
+                if ($null -eq $key -and $watchJobs -and (Get-AsyncWaitingCount) -ne $waitingShown) {
+                    # A job started or stopped waiting for input: redraw the footer.
+                    $action = '_Noop'
+                    break
+                }
                 if ($null -eq $key) {
                     # 15ms cap on first-keystroke lag in index mode. Below ~10ms
                     # the loop starts burning measurable CPU while idle for no
@@ -239,7 +251,22 @@ function Show-MenuFrame {
         }
         else {
             # -- Keybinding mode (default): single key resolves immediately --------
-            $key = Read-ConsoleKey
+            if ($watchJobs) {
+                # Jobs are running: poll, so the footer can show when one starts
+                # (or stops) waiting for input.
+                $key = $null
+                while ($null -eq $key) {
+                    $key = Read-ConsoleKey -NonBlocking
+                    if ($null -eq $key) {
+                        if ((Get-AsyncWaitingCount) -ne $waitingShown) { break }
+                        Start-Sleep -Milliseconds 50
+                    }
+                }
+                if ($null -eq $key) { continue }
+            }
+            else {
+                $key = Read-ConsoleKey
+            }
             $action = $kdByEnum[$key.Key]
             if ($null -eq $action -and $key.KeyChar -ne [char]0) {
                 $action = $kdByChar[[char]::ToUpperInvariant($key.KeyChar)]

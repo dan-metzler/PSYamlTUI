@@ -52,7 +52,7 @@ PSYamlTUI turns a simple YAML file into a fully navigable terminal UI - recursiv
 | Remappable key bindings | Map navigation keys to match your workflow. |
 | Token substitution | Use `{{key}}` placeholders with values from `vars.yaml`, `-VarsPath`, or `-Context`. |
 | Before hooks | Gate branch access or leaf execution with reusable hook functions. |
-| Background items | Mark an item `async: true` to run it in the background, with a jobs screen to follow its output. |
+| Background items | Mark an item `async: true` to run it in the background, with a jobs screen to follow its output. If the job asks something (`Read-Host`, `Get-Credential`, a confirmation), it pauses and the menu asks you. |
 | Status bar | Show context such as connected user, environment, or any runtime metadata. |
 | Safe execution | Calls scripts/functions via `&` with path validation, root-jail enforcement, and injection checks. |
 | PowerShell 5.1 and 7+ | Works on both Windows PowerShell and PowerShell Core. |
@@ -201,6 +201,7 @@ The formatter enforces this automatically on save, so you generally do not need 
 | `-ThemePath` | string | none | YAML/JSON theme file path |
 | `-StatusData` | hashtable | none | Status bar key/value pairs |
 | `-Timer` | switch | off | Shows elapsed execution time after leaf actions |
+| `-JobSession` | hashtable | none | Hands a sign-in session to background (`async`) jobs: `@{ Export = { Get-PASSession }; Import = { param($State) Use-PASSession -Session $State } }` ([details](Docs/menu-yaml-reference.md#sign-ins-and-sessions--jobsession)) |
 | `-AllowExternalScripts` | switch | off | Lets `call` run scripts outside the root menu folder. Only use with menus you trust ([details](Docs/root-jail-security.md#allowing-external-scripts)) |
 
 ---

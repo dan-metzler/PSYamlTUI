@@ -47,6 +47,7 @@ function Get-AsyncStateColor {
     switch ($State) {
         'Queued' { return 'DarkGray' }
         'Running' { return 'Yellow' }
+        'Waiting for input' { return 'Cyan' }
         'Stopping' { return 'DarkYellow' }
         'Completed' { return 'Green' }
         'Stopped' { return 'DarkYellow' }
@@ -88,6 +89,25 @@ function Get-AsyncKeyLabel {
         return "$first"
     }
     return ([string]$first).ToUpperInvariant()
+}
+
+function Test-AsyncJobsActive {
+    # True when a job started from the menu is running and can ask questions.
+    foreach ($entry in (Get-AsyncJobRegistry).ToArray()) {
+        if ($null -ne $entry.JobHost -and [string]$entry.Job.State -in @('NotStarted', 'Running')) { return $true }
+    }
+    return $false
+}
+
+function Get-AsyncWaitingNotice {
+    # The menu footer while background jobs wait for input.
+    param(
+        [int]$Count,
+        [string]$JobsKey
+    )
+    $what = if ($Count -eq 1) { '1 background job is waiting for input' } else { "$Count background jobs are waiting for input" }
+    if ([string]::IsNullOrEmpty($JobsKey)) { return "! $what (bind a Jobs key with -KeyBindings to answer)" }
+    return "! $what - press [$JobsKey] to answer"
 }
 
 function Test-MenuHasAsync {
@@ -143,12 +163,16 @@ function Invoke-AsyncMenuSelection {
     .SYNOPSIS
         Starts an async menu item: collects its parameters, then starts its job.
     .DESCRIPTION
-        Runs after the item's before hooks and confirm prompt. Every parameter the
-        call needs is collected here, in the foreground, by Get-RequiredParams --
-        prompting for anything the YAML did not supply -- because the job has no
-        console. Ctrl+C or Esc at a prompt cancels and returns to the menu at once.
-        Any other problem (a bad value, a missing script, thread jobs unavailable) is
-        shown before anything starts.
+        Runs after the item's before hooks and confirm prompt. The item's own
+        parameters are collected here, in the foreground, by Get-RequiredParams --
+        prompting for anything the YAML did not supply. Ctrl+C or Esc at a prompt
+        cancels and returns to the menu at once. Any other problem (a bad value, a
+        missing script, code that reads the console directly, thread jobs
+        unavailable) is shown before anything starts.
+
+        Once the job runs, this screen stays until a key is pressed, and any
+        question the job asks meanwhile (Read-Host at the top of a script, say) is
+        asked right here. Questions asked later are answered from the jobs screen.
     .OUTPUTS
         The new job's registry entry, or $null when nothing was started.
     #>
@@ -170,7 +194,10 @@ function Invoke-AsyncMenuSelection {
 
         [PSCustomObject]$TermProfile,
 
-        [string]$JobsKey = 'J'
+        [string]$JobsKey = 'J',
+
+        # Start-Menu -JobSession (see Assert-JobSession). Read from module scope by default.
+        [hashtable]$JobSession = $script:YamlTUI_JobSession
     )
 
     Clear-ConsoleSafe -TermProfile $TermProfile -Full
@@ -189,10 +216,29 @@ function Invoke-AsyncMenuSelection {
         if ($null -ne $Node.Params) {
             foreach ($k in $Node.Params.Keys) { $preSupplied[[string]$k] = $Node.Params[$k] }
         }
-        $command = if ($null -ne $resolved.Command) { $resolved.Command } else { Get-Command -Name $resolved.Target -ErrorAction Stop }
-        Assert-AsyncNoConfirmPrompt -Command $command -Values $preSupplied
+        $consoleRead = if ($Node.NodeType -eq 'SCRIPT') { Get-AsyncConsoleRead -Path $resolved.Target } else { Get-AsyncConsoleRead -Command $resolved.Command }
+        if ($null -ne $consoleRead) {
+            $where = "line $($consoleRead.Line)"
+            if (-not [string]::IsNullOrEmpty($consoleRead.File)) { $where += " of $($consoleRead.File)" }
+            throw ("'{0}' reads keys from the console directly ({1} on {2}), which a background job cannot do. " +
+                "Use Read-Host instead (the menu asks the job's questions for it), or remove 'async: true' to run it in the foreground.") -f $Node.Label, $consoleRead.Text, $where
+        }
         $splat = Get-RequiredParams -Name $resolved.Target -PreSupplied $preSupplied
-        $entry = Start-AsyncMenuAction -Node $Node -RootDir $RootDir -Splat $splat -AllowExternalScripts:$AllowExternalScripts
+
+        # Read the session now, after any prompts, so the job gets the current one.
+        $startArgs = @{ Node = $Node; RootDir = $RootDir; Splat = $splat; AllowExternalScripts = $AllowExternalScripts }
+        if ($null -ne $JobSession -and $JobSession['Import'] -is [scriptblock]) {
+            $startArgs['SessionImport'] = $JobSession['Import'].ToString()
+            if ($JobSession['Export'] -is [scriptblock]) {
+                try {
+                    $startArgs['SessionState'] = & $JobSession['Export']
+                }
+                catch {
+                    throw "Could not read the session to pass to the job (Start-Menu -JobSession Export): $($_.Exception.Message)"
+                }
+            }
+        }
+        $entry = Start-AsyncMenuAction @startArgs
     }
     catch [System.OperationCanceledException] {
         # Cancelled at a prompt: straight back to the menu, nothing started.
@@ -208,29 +254,55 @@ function Invoke-AsyncMenuSelection {
     Write-Host ''
     if ($null -ne $failure) {
         Write-AsyncLine -Text "  Not started: $failure" -Color 'Red'
+        Write-Host ''
+        Write-AsyncLine -Text '  Press any key to return to menu...' -Color $Theme.FooterText
+        try { while ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true) } } catch {}
+        $null = Read-ConsoleKey
+        return $null
+    }
+
+    # A job that has not started after a moment is waiting for a free slot:
+    # thread jobs run a few at a time (5 by default) and the rest queue.
+    for ($wait = 0; $wait -lt 4 -and [string]$entry.Job.State -eq 'NotStarted' -and -not (Test-AsyncEntryWaiting -Entry $entry); $wait++) {
+        Start-Sleep -Milliseconds 50
+    }
+    if ([string]$entry.Job.State -eq 'NotStarted') {
+        Write-AsyncLine -Text "  Queued as job #$($entry.Job.Id): background jobs run 5 at a time, so it starts when one finishes." -Color $Theme.Title
     }
     else {
-        # A job that has not started after a moment is waiting for a free slot:
-        # thread jobs run a few at a time (5 by default) and the rest queue.
-        $queued = $false
-        for ($wait = 0; $wait -lt 4 -and [string]$entry.Job.State -eq 'NotStarted'; $wait++) {
-            Start-Sleep -Milliseconds 50
-        }
-        if ([string]$entry.Job.State -eq 'NotStarted') { $queued = $true }
-
-        if ($queued) {
-            Write-AsyncLine -Text "  Queued as job #$($entry.Job.Id): background jobs run 5 at a time, so it starts when one finishes." -Color $Theme.Title
-        }
-        else {
-            Write-AsyncLine -Text "  Started in the background as job #$($entry.Job.Id)." -Color $Theme.Title
-        }
-        Write-AsyncLine -Text "  Press [$JobsKey] in the menu to follow it and see its output." -Color $Theme.ItemDescription
+        Write-AsyncLine -Text "  Started in the background as job #$($entry.Job.Id)." -Color $Theme.Title
     }
+    Write-AsyncLine -Text "  Press [$JobsKey] in the menu to follow it and see its output." -Color $Theme.ItemDescription
     Write-Host ''
     Write-AsyncLine -Text '  Press any key to return to menu...' -Color $Theme.FooterText
     try { while ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true) } } catch {}
-    $null = Read-ConsoleKey
+
+    # Wait for a key, asking any question the job asks meanwhile.
+    while ($true) {
+        if (Test-AsyncEntryWaiting -Entry $entry) {
+            $answer = Invoke-AsyncJobQuestion -Id $entry.Job.Id -Theme $Theme -Chars $Chars -TermProfile $TermProfile
+            if ($answer -eq 'Later') { return $entry }
+            Clear-ConsoleSafe -TermProfile $TermProfile -Full
+            Write-BorderedText -Title 'Running in background' -Text "$($Node.Label)" -TextColor $Theme.Title -BorderColor $Theme.Border -Chars $Chars
+            Write-Host ''
+            $note = if ([string]$entry.Job.State -in @('NotStarted', 'Running')) { "  Job #$($entry.Job.Id) carries on in the background with your answer." } else { "  Job #$($entry.Job.Id) has finished." }
+            Write-AsyncLine -Text $note -Color $Theme.Title
+            Write-AsyncLine -Text "  Press [$JobsKey] in the menu to follow it and see its output." -Color $Theme.ItemDescription
+            Write-Host ''
+            Write-AsyncLine -Text '  Press any key to return to menu...' -Color $Theme.FooterText
+            continue
+        }
+        $key = Read-ConsoleKey -NonBlocking
+        if ($null -ne $key) { break }
+        Start-Sleep -Milliseconds 50
+    }
     return $entry
+}
+
+function Test-AsyncEntryWaiting {
+    # True when the registry entry's job is waiting for an answer.
+    param([object]$Entry)
+    return ($null -ne $Entry -and $null -ne $Entry.JobHost -and $null -ne $Entry.JobHost.JobUI.Pending -and -not $Entry.StopRequested)
 }
 
 function Show-AsyncJobOutput {
@@ -268,34 +340,9 @@ function Show-AsyncJobOutput {
         $none = if ($info.IsRunning) { '  (no output yet)' } else { '  (no output)' }
         Write-AsyncLine -Text $none -Color $Theme.ItemDescription
     }
-    $messages = @($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] })
-    $notes = @($records | Where-Object {
-            $_ -is [System.Management.Automation.WarningRecord] -or
-            $_ -is [System.Management.Automation.VerboseRecord] -or
-            $_ -is [System.Management.Automation.DebugRecord]
-        })
-    $errors = @($records | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
-    $outputs = @($records | Where-Object {
-            $_ -isnot [System.Management.Automation.InformationRecord] -and
-            $_ -isnot [System.Management.Automation.WarningRecord] -and
-            $_ -isnot [System.Management.Automation.VerboseRecord] -and
-            $_ -isnot [System.Management.Automation.DebugRecord] -and
-            $_ -isnot [System.Management.Automation.ErrorRecord]
-        })
-
-    foreach ($m in $messages) { Write-Host ([string]$m.MessageData) }
-    if ($outputs.Count -gt 0) {
-        if ($messages.Count -gt 0) { Write-Host '' }
-        ($outputs | Out-String).TrimEnd() -split "`r?`n" | ForEach-Object { Write-Host $_ }
+    foreach ($line in @(ConvertTo-AsyncOutputLine -Records $records -Separators)) {
+        Write-AsyncLine -Text $line.Text -Color $line.Color
     }
-    if ($notes.Count -gt 0) { Write-Host '' }
-    foreach ($n in $notes) {
-        if ($n -is [System.Management.Automation.WarningRecord]) { Write-AsyncLine -Text "WARNING: $($n.Message)" -Color 'Yellow' }
-        elseif ($n -is [System.Management.Automation.VerboseRecord]) { Write-AsyncLine -Text "VERBOSE: $($n.Message)" -Color 'DarkGray' }
-        else { Write-AsyncLine -Text "DEBUG: $($n.Message)" -Color 'DarkGray' }
-    }
-    if ($errors.Count -gt 0) { Write-Host '' }
-    foreach ($e in $errors) { Write-AsyncLine -Text "Error: $e" -Color 'Red' }
     if ($info.IsRunning) {
         Write-Host ''
         Write-AsyncLine -Text '  Still running: this is the output so far.' -Color $Theme.ItemDescription
@@ -311,8 +358,9 @@ function Show-AsyncJobScreen {
     .SYNOPSIS
         Lists the jobs started from the menu, newest first, and acts on them.
     .DESCRIPTION
-        Up/Down select a job, Select (Enter) shows its output, S stops it, C clears
-        finished jobs, and Back, Jobs or Quit return to the menu. The list redraws
+        Up/Down select a job, Select (Enter) shows its output -- or, for a job
+        waiting for input, asks its question -- S stops it, C clears finished
+        jobs, and Back, Jobs or Quit return to the menu. The list redraws
         every second while a job is running, so states and times stay current.
     #>
     [CmdletBinding()]
@@ -352,7 +400,10 @@ function Show-AsyncJobScreen {
         if ($redraw -or ($anyRunning -and ([datetime]::Now - $lastDraw).TotalMilliseconds -ge 1000)) {
             Clear-ConsoleSafe -TermProfile $TermProfile -Full
             $runningCount = @($jobs | Where-Object { $_.IsRunning }).Count
-            Write-BorderedText -Title 'Background jobs' -Text "$runningCount running, $($jobs.Count - $runningCount) finished" `
+            $waitingCount = @($jobs | Where-Object { $null -ne $_.Prompt }).Count
+            $summary = "$runningCount running, $($jobs.Count - $runningCount) finished"
+            if ($waitingCount -gt 0) { $summary += ", $waitingCount waiting for input" }
+            Write-BorderedText -Title 'Background jobs' -Text $summary `
                 -TextColor $Theme.Title -BorderColor $Theme.Border -Chars $Chars
             Write-Host ''
             if ($jobs.Count -eq 0) {
@@ -360,7 +411,9 @@ function Show-AsyncJobScreen {
             }
             # Show only the rows that fit (header 4 lines, footer 2, a spare line),
             # following the selection, so the header never scrolls away.
-            $fit = [Math]::Max(3, (Get-AsyncWindowHeight) - 7)
+            # One line fewer when the "waiting for input" hint is shown.
+            $reserved = if ($waitingCount -gt 0) { 8 } else { 7 }
+            $fit = [Math]::Max(3, (Get-AsyncWindowHeight) - $reserved)
             $rows = if ($jobs.Count -gt $fit) { [Math]::Max(1, $fit - 2) } else { $jobs.Count }
             $top = Get-AsyncListTop -Count $jobs.Count -Selected $selected -Rows $rows -Top $top
             $last = [Math]::Min($jobs.Count, $top + $rows) - 1
@@ -384,7 +437,10 @@ function Show-AsyncJobScreen {
                 Write-AsyncLine -Text $belowText -Color $Theme.ItemDescription
             }
             Write-Host ''
-            Write-AsyncLine -Text "  [Up/Dn] Select  [$selectKey] Output  [S] Stop  [C] Clear finished  [$backKey] Back" -Color $Theme.FooterText
+            if ($waitingCount -gt 0) {
+                Write-AsyncLine -Text "  A job waiting for input is paused: select it and press [$selectKey] to answer." -Color 'Cyan'
+            }
+            Write-AsyncLine -Text "  [Up/Dn] Select  [$selectKey] Output / answer  [S] Stop  [C] Clear finished  [$backKey] Back" -Color $Theme.FooterText
             $redraw = $false
             $lastDraw = [datetime]::Now
             $lastStates = $states
@@ -414,7 +470,13 @@ function Show-AsyncJobScreen {
             'Down' { if ($jobs.Count -gt 0) { $selected = ($selected + 1) % $jobs.Count } }
             'Select' {
                 if ($jobs.Count -gt 0) {
-                    Show-AsyncJobOutput -Id $jobs[$selected].Id -Theme $Theme -Chars $Chars -TermProfile $TermProfile
+                    $answered = 'None'
+                    if ($null -ne $jobs[$selected].Prompt) {
+                        $answered = Invoke-AsyncJobQuestion -Id $jobs[$selected].Id -Theme $Theme -Chars $Chars -TermProfile $TermProfile
+                    }
+                    if ($answered -eq 'None') {
+                        Show-AsyncJobOutput -Id $jobs[$selected].Id -Theme $Theme -Chars $Chars -TermProfile $TermProfile
+                    }
                 }
             }
             '_Stop' { if ($jobs.Count -gt 0) { Stop-AsyncMenuJob -Id $jobs[$selected].Id } }
@@ -433,7 +495,9 @@ function Confirm-AsyncMenuQuit {
         Returns $true to quit, $false to stay in the menu. With no running jobs it
         returns $true without asking. Otherwise the user chooses: wait for the jobs
         to finish, stop them, leave them running in this PowerShell session, or go
-        back to the menu. Leaving them sets $script:YamlTUI_JobsLeftRunning so
+        back to the menu. While waiting, questions the jobs ask are asked as they
+        come. A job waiting for input cannot be answered once the menu has closed,
+        so leaving it running ends it with an error; the screen says so. Leaving them sets $script:YamlTUI_JobsLeftRunning so
         Start-Menu can say where to find them after the menu closes.
     #>
     [CmdletBinding()]
@@ -460,7 +524,8 @@ function Confirm-AsyncMenuQuit {
         Write-Host ''
         $fit = [Math]::Max(1, (Get-AsyncWindowHeight) - 12)
         foreach ($j in @($running | Select-Object -First $fit)) {
-            Write-AsyncLine -Text ('  #{0,-4} {1}' -f $j.Id, $j.Label) -Color $Theme.ItemDefault
+            $waitingNote = if ($null -ne $j.Prompt) { '  (waiting for input)' } else { '' }
+            Write-AsyncLine -Text ('  #{0,-4} {1}{2}' -f $j.Id, $j.Label, $waitingNote) -Color $Theme.ItemDefault
         }
         if ($running.Count -gt $fit) {
             Write-AsyncLine -Text "  ... and $($running.Count - $fit) more" -Color $Theme.ItemDescription
@@ -470,6 +535,11 @@ function Confirm-AsyncMenuQuit {
         Write-AsyncLine -Text '  [S] Stop them and quit' -Color $Theme.ItemDefault
         Write-AsyncLine -Text '  [L] Leave them running in this PowerShell session and quit' -Color $Theme.ItemDefault
         Write-AsyncLine -Text '  [Esc] Back to the menu' -Color $Theme.ItemDefault
+        $waiting = @($running | Where-Object { $null -ne $_.Prompt }).Count
+        if ($waiting -gt 0) {
+            Write-Host ''
+            Write-AsyncLine -Text "  $waiting job(s) are waiting for input. [W] asks their questions; if left running they end with an error, as nobody can answer once the menu has closed." -Color 'Cyan'
+        }
 
         $key = Read-ConsoleKey
         $choice = if ($key.Key -eq [System.ConsoleKey]::Escape) { 'Esc' } else { ([string]$key.KeyChar).ToUpperInvariant() }
@@ -479,6 +549,13 @@ function Confirm-AsyncMenuQuit {
                 while ($true) {
                     $still = @(Get-AsyncMenuJob -Running)
                     if ($still.Count -eq 0) { return $true }
+                    $asking = $still | Where-Object { $null -ne $_.Prompt } | Select-Object -First 1
+                    if ($null -ne $asking) {
+                        $answer = Invoke-AsyncJobQuestion -Id $asking.Id -Theme $Theme -Chars $Chars -TermProfile $TermProfile
+                        if ($answer -eq 'Later') { break }
+                        $lastDraw = [datetime]::MinValue
+                        continue
+                    }
                     if (([datetime]::Now - $lastDraw).TotalMilliseconds -ge 1000) {
                         Clear-ConsoleSafe -TermProfile $TermProfile -Full
                         Write-BorderedText -Title 'Quit' -Text "Waiting for $($still.Count) background job(s) to finish..." `
@@ -487,7 +564,7 @@ function Confirm-AsyncMenuQuit {
                         $fit = [Math]::Max(1, (Get-AsyncWindowHeight) - 8)
                         foreach ($j in @($still | Select-Object -First $fit)) {
                             Write-AsyncLine -Text ('  #{0,-4} {1,-40} ' -f $j.Id, $j.Label) -Color $Theme.ItemDefault -NoNewline
-                            Write-AsyncLine -Text ('{0,-10}' -f $j.State) -Color (Get-AsyncStateColor -State $j.State) -NoNewline
+                            Write-AsyncLine -Text ('{0,-17}' -f $j.State) -Color (Get-AsyncStateColor -State $j.State) -NoNewline
                             Write-AsyncLine -Text (' ' + (Format-AsyncElapsed -Elapsed $j.Elapsed)) -Color $Theme.ItemDefault
                         }
                         if ($still.Count -gt $fit) {

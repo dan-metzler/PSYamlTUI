@@ -46,9 +46,9 @@ InModuleScope PSYamlTUI {
                 }
             }
             function New-JobInfo {
-                param([int]$Id, [string]$Label, [string]$State = 'Running')
+                param([int]$Id, [string]$Label, [string]$State = 'Running', [object]$Prompt)
                 [PSCustomObject]@{
-                    Id = $Id; Label = $Label; State = $State; IsRunning = ($State -eq 'Running')
+                    Id = $Id; Label = $Label; State = $State; IsRunning = ($State -in @('Running', 'Waiting for input')); Prompt = $Prompt
                     HasErrors = $false; Started = [datetime]::Now; Elapsed = [timespan]::FromSeconds(5)
                 }
             }
@@ -131,25 +131,82 @@ InModuleScope PSYamlTUI {
                 Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = 'Invoke-SlowThing'; Command = (Get-Command -Name 'Get-Date') } }
             }
 
-            It 'refuses, before prompting or starting, a command that would ask Are you sure' {
-                function global:Remove-AsyncTestThing { [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param([string]$Name) }
+            It 'refuses, before prompting or starting, a function that reads the console directly' {
+                function global:Wait-AsyncTestKey { param([string]$Name) $null = [Console]::ReadKey($true) }
                 try {
-                    Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = 'Remove-AsyncTestThing'; Command = (Get-Command -Name 'Remove-AsyncTestThing') } }
+                    Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = 'Wait-AsyncTestKey'; Command = (Get-Command -Name 'Wait-AsyncTestKey') } }
                     Mock Get-RequiredParams {}
                     Mock Start-AsyncMenuAction {}
                     Set-KeyQueue @((New-CharKey 'x'))
 
-                    $entry = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive `
+                    $entry = Invoke-AsyncMenuSelection -Node (New-AsyncNode -Label 'Key waiter') -RootDir $TestDrive `
                         -Theme $script:theme -Chars $script:chars -TermProfile $script:termProfile
 
                     $entry | Should -BeNullOrEmpty
                     Should -Invoke Get-RequiredParams -Times 0
                     Should -Invoke Start-AsyncMenuAction -Times 0
-                    Should -Invoke Write-Host -ParameterFilter { $Object -like "*Not started:*asks for confirmation*Confirm: false*" }
+                    Should -Invoke Write-Host -ParameterFilter { $Object -like "*Not started: 'Key waiter' reads keys from the console directly ([[]Console]::ReadKey(`$true) on line *Show-AsyncJobScreen.Tests.ps1)*Read-Host*" }
+                }
+                finally {
+                    Remove-Item -Path Function:\Wait-AsyncTestKey -ErrorAction SilentlyContinue
+                }
+            }
+
+            It 'refuses a script that reads the console directly' {
+                $script = Join-Path $TestDrive 'keys.ps1'
+                Set-Content -Path $script -Value "'hi'`n`$k = `$Host.UI.RawUI.ReadKey()" -Encoding UTF8
+                Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = $script; Command = $null } }
+                Mock Get-RequiredParams {}
+                Mock Start-AsyncMenuAction {}
+                Set-KeyQueue @((New-CharKey 'x'))
+                $node = New-AsyncNode
+                $node.NodeType = 'SCRIPT'
+                $null = Invoke-AsyncMenuSelection -Node $node -RootDir $TestDrive -Theme $script:theme -Chars $script:chars
+                Should -Invoke Start-AsyncMenuAction -Times 0
+                Should -Invoke Write-Host -ParameterFilter { $Object -like '*Not started:*$Host.UI.RawUI.ReadKey() on line 2 of *keys.ps1)*' }
+            }
+
+            It 'no longer refuses a command that asks Are you sure: the question is asked when the job gets there' {
+                function global:Remove-AsyncTestThing { [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param() }
+                try {
+                    Mock Resolve-AsyncMenuTarget { [PSCustomObject]@{ Target = 'Remove-AsyncTestThing'; Command = (Get-Command -Name 'Remove-AsyncTestThing') } }
+                    Mock Get-RequiredParams { @{} }
+                    Mock Start-AsyncMenuAction { [PSCustomObject]@{ Label = 'x'; Job = [PSCustomObject]@{ Id = 3 } } }
+                    Set-KeyQueue @((New-CharKey 'x'))
+                    $null = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive -Theme $script:theme -Chars $script:chars
+                    Should -Invoke Start-AsyncMenuAction -Times 1
                 }
                 finally {
                     Remove-Item -Path Function:\Remove-AsyncTestThing -ErrorAction SilentlyContinue
                 }
+            }
+
+            It 'asks a question the job asks while the Started screen is up, then waits for a key' {
+                $script:fakeUI = [PSCustomObject]@{ Pending = 'a question' }
+                Mock Get-RequiredParams { @{} }
+                Mock Start-AsyncMenuAction { [PSCustomObject]@{ Label = 'x'; Job = [PSCustomObject]@{ Id = 3; State = 'Running' }; JobHost = [PSCustomObject]@{ JobUI = $script:fakeUI }; StopRequested = $false } }
+                Mock Invoke-AsyncJobQuestion { $script:fakeUI.Pending = $null; 'Answered' }
+                Set-KeyQueue @((New-CharKey 'x'))
+
+                $entry = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive -Theme $script:theme -Chars $script:chars
+
+                $entry.Job.Id | Should -Be 3
+                Should -Invoke Invoke-AsyncJobQuestion -Times 1 -ParameterFilter { $Id -eq 3 }
+                Should -Invoke Write-Host -ParameterFilter { $Object -like '*Job #3 carries on in the background with your answer*' }
+                $script:KeyQueue.Count | Should -Be 0 -Because 'the screen still waits for a key after the answer'
+            }
+
+            It 'goes back to the menu at once when the question is left for later (Esc)' {
+                $script:fakeUI = [PSCustomObject]@{ Pending = 'a question' }
+                Mock Get-RequiredParams { @{} }
+                Mock Start-AsyncMenuAction { [PSCustomObject]@{ Label = 'x'; Job = [PSCustomObject]@{ Id = 3; State = 'Running' }; JobHost = [PSCustomObject]@{ JobUI = $script:fakeUI }; StopRequested = $false } }
+                Mock Invoke-AsyncJobQuestion { 'Later' }
+                Set-KeyQueue @((New-CharKey 'x'))
+
+                $entry = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive -Theme $script:theme -Chars $script:chars
+
+                $entry.Job.Id | Should -Be 3
+                $script:KeyQueue.Count | Should -Be 1 -Because 'no key press is needed after Esc'
             }
 
             It 'collects parameters from the YAML values, then starts the job' {
@@ -177,6 +234,55 @@ InModuleScope PSYamlTUI {
 
                 Should -Invoke Write-Host -ParameterFilter { $Object -like '*Queued as job #8*5 at a time*' }
                 Should -Invoke Write-Host -Times 0 -ParameterFilter { $Object -like '*Started in the background*' }
+            }
+
+            It 'reads the job session after the prompts and passes it to the job' {
+                $script:order = [System.Collections.Generic.List[string]]::new()
+                Mock Get-RequiredParams { $script:order.Add('prompts'); @{} }
+                Mock Start-AsyncMenuAction { [PSCustomObject]@{ Label = 'x'; Job = [PSCustomObject]@{ Id = 3 } } }
+                Set-KeyQueue @((New-CharKey 'x'))
+                $session = @{
+                    Export = { $script:order.Add('export'); 'the-session' }
+                    Import = { param($State) Use-Something -Session $State }
+                }
+
+                $null = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive -JobSession $session `
+                    -Theme $script:theme -Chars $script:chars -TermProfile $script:termProfile
+
+                ($script:order -join ',') | Should -Be 'prompts,export'
+                Should -Invoke Start-AsyncMenuAction -Times 1 -ParameterFilter {
+                    $SessionState -eq 'the-session' -and $SessionImport -like '*Use-Something -Session $State*'
+                }
+            }
+
+            It 'passes only Import when there is no Export' {
+                Mock Get-RequiredParams { @{} }
+                Mock Start-AsyncMenuAction { [PSCustomObject]@{ Label = 'x'; Job = [PSCustomObject]@{ Id = 3 } } }
+                Set-KeyQueue @((New-CharKey 'x'))
+                $null = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive -JobSession @{ Import = { Connect-Thing } } `
+                    -Theme $script:theme -Chars $script:chars -TermProfile $script:termProfile
+                Should -Invoke Start-AsyncMenuAction -Times 1 -ParameterFilter { $SessionImport -like '*Connect-Thing*' -and $null -eq $SessionState }
+            }
+
+            It 'starts nothing and says why when Export fails' {
+                Mock Get-RequiredParams { @{} }
+                Mock Start-AsyncMenuAction {}
+                Set-KeyQueue @((New-CharKey 'x'))
+                $entry = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive `
+                    -JobSession @{ Export = { throw 'not signed in' }; Import = { param($State) } } `
+                    -Theme $script:theme -Chars $script:chars -TermProfile $script:termProfile
+                $entry | Should -BeNullOrEmpty
+                Should -Invoke Start-AsyncMenuAction -Times 0
+                Should -Invoke Write-Host -ParameterFilter { $Object -like '*Not started:*JobSession Export*not signed in*' }
+            }
+
+            It 'passes no session when -JobSession is not used' {
+                Mock Get-RequiredParams { @{} }
+                Mock Start-AsyncMenuAction { [PSCustomObject]@{ Label = 'x'; Job = [PSCustomObject]@{ Id = 3 } } }
+                Set-KeyQueue @((New-CharKey 'x'))
+                $null = Invoke-AsyncMenuSelection -Node (New-AsyncNode) -RootDir $TestDrive -JobSession $null `
+                    -Theme $script:theme -Chars $script:chars -TermProfile $script:termProfile
+                Should -Invoke Start-AsyncMenuAction -Times 1 -ParameterFilter { -not $PSBoundParameters.ContainsKey('SessionImport') }
             }
 
             It 'returns to the menu at once, without starting anything, when a prompt is cancelled' {
@@ -258,6 +364,35 @@ InModuleScope PSYamlTUI {
                 Confirm-AsyncMenuQuit -Theme $script:theme -Chars $script:chars | Should -BeTrue
             }
 
+            It 'marks jobs waiting for input and says what leaving them means' {
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'Asker' -State 'Waiting for input' -Prompt 'q'; New-JobInfo -Id 2 -Label 'Busy' }
+                Set-KeyQueue @((New-Key -Key Escape))
+                $null = Confirm-AsyncMenuQuit -Theme $script:theme -Chars $script:chars
+                Should -Invoke Write-Host -ParameterFilter { $Object -like '*#1*Asker*(waiting for input)*' }
+                Should -Invoke Write-Host -Times 0 -ParameterFilter { $Object -like '*#2*Busy*(waiting for input)*' }
+                Should -Invoke Write-Host -ParameterFilter { $Object -like '*1 job(s) are waiting for input. `[W`] asks their questions*end with an error*' }
+            }
+
+            It 'asks the jobs'' questions while waiting on W' {
+                $script:polls = 0
+                Mock Get-AsyncMenuJob {
+                    $script:polls++
+                    if ($script:polls -le 3) { New-JobInfo -Id 1 -Label 'Asker' -State 'Waiting for input' -Prompt 'q' }
+                    elseif ($script:polls -le 5) { New-JobInfo -Id 1 -Label 'Asker' }
+                }
+                Mock Invoke-AsyncJobQuestion { 'Answered' }
+                Set-KeyQueue @((New-CharKey 'w'))
+                Confirm-AsyncMenuQuit -Theme $script:theme -Chars $script:chars | Should -BeTrue
+                Should -Invoke Invoke-AsyncJobQuestion -Times 1 -ParameterFilter { $Id -eq 1 }
+            }
+
+            It 'goes back to the quit question when a question is left for later while waiting' {
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'Asker' -State 'Waiting for input' -Prompt 'q' }
+                Mock Invoke-AsyncJobQuestion { 'Later' }
+                Set-KeyQueue @((New-CharKey 'w'), (New-Key -Key Escape))
+                Confirm-AsyncMenuQuit -Theme $script:theme -Chars $script:chars | Should -BeFalse
+            }
+
             It 'stops waiting on Esc and asks again' {
                 Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'A' }
                 # W starts waiting, Esc stops waiting, Esc again goes back to the menu.
@@ -302,6 +437,31 @@ InModuleScope PSYamlTUI {
                 Show-AsyncJobScreen -Theme $script:theme -Chars $script:chars -KeyBindings $script:bindings
 
                 $script:headers[-1] | Should -Be '0 running, 1 finished'
+            }
+
+            It 'asks the question of a job waiting for input instead of showing its output' {
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'Old'; New-JobInfo -Id 2 -Label 'Asker' -State 'Waiting for input' -Prompt 'q' }
+                Mock Invoke-AsyncJobQuestion { 'Answered' }
+                Set-KeyQueue @((New-Key -Key Enter), (New-Key -Key Escape))
+                Show-AsyncJobScreen -Theme $script:theme -Chars $script:chars -KeyBindings $script:bindings
+                Should -Invoke Invoke-AsyncJobQuestion -Times 1 -ParameterFilter { $Id -eq 2 }
+                Should -Invoke Show-AsyncJobOutput -Times 0
+            }
+
+            It 'shows the output when the job stopped waiting meanwhile' {
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 2 -Label 'Asker' -State 'Waiting for input' -Prompt 'q' }
+                Mock Invoke-AsyncJobQuestion { 'None' }
+                Set-KeyQueue @((New-Key -Key Enter), (New-Key -Key Escape))
+                Show-AsyncJobScreen -Theme $script:theme -Chars $script:chars -KeyBindings $script:bindings
+                Should -Invoke Show-AsyncJobOutput -Times 1 -ParameterFilter { $Id -eq 2 }
+            }
+
+            It 'counts the jobs waiting for input and says how to answer' {
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'Asker' -State 'Waiting for input' -Prompt 'q'; New-JobInfo -Id 2 -Label 'Done' -State 'Completed' }
+                Set-KeyQueue @((New-Key -Key Escape))
+                Show-AsyncJobScreen -Theme $script:theme -Chars $script:chars -KeyBindings $script:bindings
+                Should -Invoke Write-BorderedText -ParameterFilter { $Text -eq '1 running, 1 finished, 1 waiting for input' }
+                Should -Invoke Write-Host -ParameterFilter { $Object -like '*waiting for input is paused: select it and press `[Enter`] to answer*' }
             }
 
             It 'stops the selected job on S' {
@@ -363,49 +523,6 @@ InModuleScope PSYamlTUI {
             }
         }
 
-        Describe 'Assert-AsyncNoConfirmPrompt' {
-            BeforeAll {
-                function global:Remove-AsyncHigh { [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param() }
-                function global:Set-AsyncMedium { [CmdletBinding(SupportsShouldProcess)] param() }
-                function global:Get-AsyncPlain { [CmdletBinding()] param() }
-            }
-            AfterAll {
-                Remove-Item -Path Function:\Remove-AsyncHigh, Function:\Set-AsyncMedium, Function:\Get-AsyncPlain -ErrorAction SilentlyContinue
-            }
-
-            It '<Name> with <Desc>: refused=<Refused>' -TestCases @(
-                @{ Name = 'Remove-AsyncHigh'; Values = @{}; Desc = 'no values'; Refused = $true }
-                @{ Name = 'Remove-AsyncHigh'; Values = @{ Confirm = 'false' }; Desc = 'Confirm false from YAML'; Refused = $false }
-                @{ Name = 'Remove-AsyncHigh'; Values = @{ cf = $false }; Desc = 'the cf alias'; Refused = $false }
-                @{ Name = 'Remove-AsyncHigh'; Values = @{ WhatIf = 'true' }; Desc = 'WhatIf'; Refused = $false }
-                @{ Name = 'Set-AsyncMedium'; Values = @{}; Desc = 'no values'; Refused = $false }
-                @{ Name = 'Set-AsyncMedium'; Values = @{ Confirm = 'true' }; Desc = 'Confirm true'; Refused = $true }
-                @{ Name = 'Get-AsyncPlain'; Values = @{ Confirm = 'true' }; Desc = 'no ShouldProcess'; Refused = $false }
-                @{ Name = 'Stop-Process'; Values = @{}; Desc = 'a Medium cmdlet'; Refused = $false }
-                @{ Name = 'Get-Date'; Values = @{}; Desc = 'a plain cmdlet'; Refused = $false }
-            ) {
-                param($Name, $Values, $Refused)
-                $check = { Assert-AsyncNoConfirmPrompt -Command (Get-Command -Name $Name) -Values $Values }
-                if ($Refused) { $check | Should -Throw -ExpectedMessage '*asks for confirmation*' }
-                else { $check | Should -Not -Throw }
-            }
-
-            It 'goes by the job''s defaults, not this session''s ConfirmPreference' {
-                $saved = $global:ConfirmPreference
-                try {
-                    $global:ConfirmPreference = 'None'
-                    { Assert-AsyncNoConfirmPrompt -Command (Get-Command Remove-AsyncHigh) } | Should -Throw
-                }
-                finally { $global:ConfirmPreference = $saved }
-            }
-
-            It 'checks a script''s own CmdletBinding' {
-                $path = Join-Path $TestDrive 'High.ps1'
-                Set-Content -Path $path -Value "[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param()"
-                { Assert-AsyncNoConfirmPrompt -Command (Get-Command -Name $path) } | Should -Throw
-            }
-        }
-
         Describe 'Get-HotkeyBindingConflict' {
             It 'finds an item hotkey that a bound key hides, at any depth' {
                 $b = $script:bindings.Clone()
@@ -434,6 +551,34 @@ InModuleScope PSYamlTUI {
             It 'finds nothing when hotkeys and bound keys differ' {
                 @(Get-HotkeyBindingConflict -Items @([PSCustomObject]@{ Label = 'A'; Hotkey = 'A' }, [PSCustomObject]@{ Label = '1'; Hotkey = '1' }) -Bindings $script:bindings).Count |
                 Should -Be 0
+            }
+        }
+
+        Describe 'Start-Menu -JobSession' {
+            BeforeEach {
+                $script:menuPath = Join-Path $TestDrive 'js.menu.yaml'
+                Set-Content -Path $script:menuPath -Encoding UTF8 -Value "menu:`n  items:`n    - label: Exit`n      exit: true"
+                Mock Show-MenuFrame {}
+                Mock Write-MenuExitNotice {}
+            }
+
+            It 'rejects <Desc>' -TestCases @(
+                @{ Desc = 'a missing Import'; Value = @{ Export = { 1 } }; Message = '*needs Import*' }
+                @{ Desc = 'an Import that is not a scriptblock'; Value = @{ Import = 'Use-PASSession' }; Message = '*needs Import*' }
+                @{ Desc = 'an Export that is not a scriptblock'; Value = @{ Export = 'Get-PASSession'; Import = { } }; Message = '*Export must be a scriptblock*' }
+                @{ Desc = 'an unknown key'; Value = @{ Import = { }; Setup = { } }; Message = "*unknown key 'Setup'*" }
+            ) {
+                param($Value, $Message)
+                { Start-Menu -Path $script:menuPath -JobSession $Value } | Should -Throw -ExpectedMessage $Message
+                Should -Invoke Show-MenuFrame -Times 0
+            }
+
+            It 'keeps a valid handoff for the async items, and clears it on the next run without one' {
+                $handoff = @{ Export = { 'x' }; Import = { param($State) } }
+                try { Start-Menu -Path $script:menuPath -JobSession $handoff } catch [System.IO.IOException] { }
+                [object]::ReferenceEquals($script:YamlTUI_JobSession, $handoff) | Should -BeTrue
+                try { Start-Menu -Path $script:menuPath } catch [System.IO.IOException] { }
+                $script:YamlTUI_JobSession | Should -BeNullOrEmpty
             }
         }
 
@@ -471,6 +616,26 @@ menu:
                 Should -Invoke Write-MenuExitNotice -Times 1 -ParameterFilter { $Lines[0] -like '*2 background job(s)*still running*' }
             }
 
+            It 'lets jobs ask while the menu is open, and ends their questions when it closes' {
+                $script:attach = [System.Collections.Generic.List[bool]]::new()
+                Mock Set-AsyncJobPromptAttached { $script:attach.Add($Attached) }
+                Mock Show-MenuFrame { $script:attach.Add($null -eq $null) | Out-Null; $script:attachedDuringMenu = $script:attach.ToArray() }
+                Mock Get-AsyncMenuJob {}
+                try { Start-Menu -Path $script:menuPath } catch [System.IO.IOException] { }
+                $script:attachedDuringMenu[0] | Should -BeTrue
+                $script:attach[-1] | Should -BeFalse
+            }
+
+            It 'detaches even when the menu ends early, and says which jobs were waiting for input' {
+                Mock Set-AsyncJobPromptAttached {}
+                Mock Show-MenuFrame { throw 'menu ended early' }
+                Mock Get-AsyncWaitingCount { 1 }
+                Mock Get-AsyncMenuJob { New-JobInfo -Id 1 -Label 'a' } -ParameterFilter { $Running }
+                { Start-Menu -Path $script:menuPath } | Should -Throw
+                Should -Invoke Set-AsyncJobPromptAttached -ParameterFilter { -not $Attached }
+                Should -Invoke Write-MenuExitNotice -Times 1 -ParameterFilter { ($Lines -join ' ') -like '*1 background job(s) were waiting for input and end with an error*' }
+            }
+
             It 'says nothing about jobs when the menu ends early with none running' {
                 Set-Content -Path $script:menuPath -Encoding UTF8 -Value "menu:`n  items:`n    - label: Exit`n      exit: true"
                 Mock Show-MenuFrame { throw 'menu ended early' }
@@ -484,6 +649,7 @@ menu:
             It 'colors each state: <State> is <Color>' -TestCases @(
                 @{ State = 'Queued'; Color = 'DarkGray' }
                 @{ State = 'Running'; Color = 'Yellow' }
+                @{ State = 'Waiting for input'; Color = 'Cyan' }
                 @{ State = 'Stopping'; Color = 'DarkYellow' }
                 @{ State = 'Completed'; Color = 'Green' }
                 @{ State = 'Stopped'; Color = 'DarkYellow' }
@@ -613,6 +779,66 @@ menu:
                     -KeyBindings $script:jobBindings -Theme $script:theme -IsRoot
                 Should -Invoke Confirm-AsyncMenuQuit -Times 2
                 $script:YamlTUI_Quit | Should -BeTrue
+            }
+
+            It 'says in the footer when a job is waiting for input' {
+                Mock Test-AsyncJobsActive { $true }
+                Mock Get-AsyncWaitingCount { 1 }
+                $menu = [PSCustomObject]@{ Title = 'T'; Items = @((New-AsyncNode)) }
+                Set-KeyQueue @((New-CharKey 'q'))
+                Mock Confirm-AsyncMenuQuit { $true }
+                Show-MenuFrame -MenuData $menu -RootDir $TestDrive -TermProfile $script:termProfile -Chars $script:chars `
+                    -KeyBindings $script:jobBindings -Theme $script:theme -IsRoot
+                Should -Invoke Write-MenuFrame -ParameterFilter { $FooterText -eq '! 1 background job is waiting for input - press [J] to answer' }
+            }
+
+            It 'redraws the footer when a job starts waiting, without a key press' {
+                Mock Test-AsyncJobsActive { $true }
+                $script:waitPolls = 0
+                Mock Get-AsyncWaitingCount { $script:waitPolls++; if ($script:waitPolls -le 3) { 0 } else { 2 } }
+                $script:footers = [System.Collections.Generic.List[string]]::new()
+                Mock Write-MenuFrame { $script:footers.Add($FooterText) }
+                # No key until the footer has changed, then Q.
+                Mock Read-ConsoleKey {
+                    if ($script:footers.Count -lt 2) { if ($NonBlocking) { return $null } throw 'blocking read while jobs run' }
+                    New-CharKey 'q'
+                }
+                Mock Confirm-AsyncMenuQuit { $true }
+                $menu = [PSCustomObject]@{ Title = 'T'; Items = @((New-AsyncNode)) }
+                Show-MenuFrame -MenuData $menu -RootDir $TestDrive -TermProfile $script:termProfile -Chars $script:chars `
+                    -KeyBindings $script:jobBindings -Theme $script:theme -IsRoot
+                $script:footers[0] | Should -BeLike '*Navigate*'
+                $script:footers[1] | Should -Be '! 2 background jobs are waiting for input - press [J] to answer'
+            }
+
+            It 'redraws the footer in index navigation too' {
+                Mock Test-AsyncJobsActive { $true }
+                $script:waitPolls = 0
+                Mock Get-AsyncWaitingCount { $script:waitPolls++; if ($script:waitPolls -le 2) { 0 } else { 1 } }
+                $script:footers = [System.Collections.Generic.List[string]]::new()
+                Mock Write-MenuFrame { $script:footers.Add($FooterText) }
+                Mock Read-ConsoleKey { if ($script:footers.Count -lt 2) { return $null } New-CharKey 'q' }
+                Mock Confirm-AsyncMenuQuit { $true }
+                $menu = [PSCustomObject]@{ Title = 'T'; Items = @((New-AsyncNode)) }
+                Show-MenuFrame -MenuData $menu -RootDir $TestDrive -TermProfile $script:termProfile -Chars $script:chars `
+                    -KeyBindings $script:jobBindings -Theme $script:theme -IsRoot -IndexNavigation
+                $script:footers[1] | Should -BeLike '! 1 background job is waiting*'
+            }
+
+            It 'waits for keys without polling when no job is running' {
+                Mock Test-AsyncJobsActive { $false }
+                Mock Get-AsyncWaitingCount { 0 }
+                $menu = [PSCustomObject]@{ Title = 'T'; Items = @((New-AsyncNode)) }
+                Set-KeyQueue @((New-CharKey 'q'))
+                Mock Confirm-AsyncMenuQuit { $true }
+                Show-MenuFrame -MenuData $menu -RootDir $TestDrive -TermProfile $script:termProfile -Chars $script:chars `
+                    -KeyBindings $script:jobBindings -Theme $script:theme -IsRoot
+                Should -Invoke Read-ConsoleKey -Times 0 -ParameterFilter { $NonBlocking }
+                Should -Invoke Get-AsyncWaitingCount -Times 0
+            }
+
+            It 'says how to bind a key when no Jobs key is bound' {
+                Get-AsyncWaitingNotice -Count 1 -JobsKey '' | Should -BeLike '*waiting for input (bind a Jobs key with -KeyBindings to answer)'
             }
 
             It 'asks before an EXIT item quits too' {
