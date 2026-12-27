@@ -131,6 +131,15 @@ menu:
             ($r.Errors -join "`n") | Should -Match $Match
         }
 
+        It 'tells to pass -AllowExternalScripts to Test-MenuFile for a script outside the menu folder' {
+            $path = New-TestMenu "menu:`n  items:`n    - label: O`n      call: ../Outside.ps1"
+            $outside = Join-Path (Split-Path (Split-Path $path)) 'Outside.ps1'
+            Set-Content -Path $outside -Value '"out"'
+            $message = (Test-MenuFile -Path $path).Errors[0]
+            $message | Should -BeLike "*($outside)*"
+            $message | Should -BeLike '*pass -AllowExternalScripts to Test-MenuFile too.'
+        }
+
         It 'allows a script outside the menu folder with -AllowExternalScripts' {
             $path = New-TestMenu "menu:`n  items:`n    - label: O`n      call: ../Outside.ps1"
             Set-Content -Path (Join-Path (Split-Path (Split-Path $path)) 'Outside.ps1') -Value '"out"'

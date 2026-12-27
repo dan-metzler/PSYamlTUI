@@ -228,6 +228,8 @@ if (-not (Test-MenuFile -Path .\menu.yaml -Quiet)) { throw 'menu.yaml has errors
 
 **Errors** mean the menu or an item will not work: the file does not load, a script is missing or outside the menu folder, a `params` key is not a parameter of the script, function or hook, an `async` item reads the console directly, or `-KeyBindings` is invalid. **Warnings** are worth a look: unknown keys (typos are otherwise ignored), functions or hooks not loaded in this session, two items with the same hotkey, and hotkeys hidden by a bound key.
 
+Pass the same parameters the launcher passes to `Start-Menu` (`-VarsPath`, `-Context`, `-KeyBindings`, `-AllowExternalScripts`, `-JobSession`). For example, if the launcher uses `-AllowExternalScripts`, run `Test-MenuFile -AllowExternalScripts` too; otherwise scripts outside the menu folder are reported as errors.
+
 Run it after the same `Import-Module` and dot-sourcing as your launcher, so functions and hooks can be found.
 
 | Parameter | Type | Default | Description |

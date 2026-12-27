@@ -2,6 +2,12 @@
 
 Changes that users of PSYamlTUI will notice, newest first. Versions follow [semantic versioning](https://semver.org/). Releases before 1.6.0 are listed on the [GitHub releases page](https://github.com/dan-metzler/PSYamlTUI/releases).
 
+## 1.10.1
+
+### Changed
+
+- `Test-MenuFile` reports a script outside the menu folder with its full path and says to pass `-AllowExternalScripts` to `Test-MenuFile` when the launcher passes it to `Start-Menu` (it named only `Start-Menu`, so the error looked wrong when the menu ran fine). The docs say to pass `Test-MenuFile` the same parameters as the launcher.
+
 ## 1.10.0
 
 ### Added

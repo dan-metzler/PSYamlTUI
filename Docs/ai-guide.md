@@ -208,7 +208,7 @@ At most 5 jobs run at once; more are queued.
 Test-MenuFile [[-Path] <string>] [-VarsPath <string>] [-Context <hashtable>] [-KeyBindings <hashtable>] [-AllowExternalScripts] [-JobSession <hashtable>] [-Quiet]
 ```
 
-Returns `Path`, `IsValid`, `ItemCount`, `Errors`, `Warnings` and `Issues` (objects with `Severity`, `Item`, `Message`). `-Quiet` returns `$true` or `$false`. Pass the same `-VarsPath`, `-Context`, `-KeyBindings` and `-JobSession` as the launcher. With `-JobSession` it runs Export once and Modules and Import in one test background job.
+Returns `Path`, `IsValid`, `ItemCount`, `Errors`, `Warnings` and `Issues` (objects with `Severity`, `Item`, `Message`). `-Quiet` returns `$true` or `$false`. Pass the same `-VarsPath`, `-Context`, `-KeyBindings`, `-AllowExternalScripts` and `-JobSession` as the launcher: without `-AllowExternalScripts`, a script outside the menu folder is an error even when the launcher allows it. With `-JobSession` it runs Export once and Modules and Import in one test background job.
 
 | Errors | Warnings |
 |---|---|

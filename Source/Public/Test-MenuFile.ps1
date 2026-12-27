@@ -31,7 +31,9 @@ function Test-MenuFile {
           - with -JobSession: Export returned nothing, so jobs would get no session
 
         Run it in the same session, after the same Import-Module and dot-sourcing
-        as the launcher, so functions and hooks can be found.
+        as the launcher, so functions and hooks can be found, and pass the same
+        -VarsPath, -Context, -KeyBindings, -AllowExternalScripts and -JobSession
+        as the launcher passes to Start-Menu.
 
         With -JobSession, Export is run once here and its result is passed to Import
         in one test background job, as when an item starts: this checks the handoff
@@ -48,6 +50,8 @@ function Test-MenuFile {
         hotkeys they hide. Defaults to Start-Menu's defaults.
     .PARAMETER AllowExternalScripts
         Same as on Start-Menu: script paths outside the menu folder are allowed.
+        Pass it when the launcher passes it to Start-Menu; without it, such scripts
+        are reported as errors.
     .PARAMETER JobSession
         The -JobSession value the launcher passes to Start-Menu. Export runs once
         here, and Modules and Import run once in a test background job.
@@ -212,7 +216,13 @@ function Test-MenuFile {
                         $command = Get-Command -Name $resolved.Target -ErrorAction Stop
                     }
                     catch {
-                        & $addIssue 'Error' $where $_.Exception.Message
+                        $message = $_.Exception.Message
+                        if (-not $AllowExternalScripts -and $message -like 'Security: script path*') {
+                            # Start-Menu's message names Start-Menu; here the switch is missing on Test-MenuFile.
+                            $outside = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($rootDir, $node.Call))
+                            $message = "Security: script path '$($node.Call)' resolves outside the menu folder ($outside). Start-Menu refuses it unless the launcher passes -AllowExternalScripts. If your launcher does, pass -AllowExternalScripts to Test-MenuFile too."
+                        }
+                        & $addIssue 'Error' $where $message
                         continue
                     }
                     $scriptPath = $resolved.Target
